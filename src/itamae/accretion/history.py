@@ -194,7 +194,7 @@ class HostMassHistory:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SubhaloAccretionHistory:
-    """Store a quadrature representation of the incoming subhalo number measure.
+    """Store an incoming subhalo number measure from quadrature or resolved events.
 
     Parameters
     ----------
@@ -203,8 +203,10 @@ class SubhaloAccretionHistory:
     redshift : array_like, shape (n,)
         Nonnegative accretion redshifts inside ``host_history.domain``.
     weights : array_like, shape (n,)
-        Nonnegative expected counts at each node. Integration-cell widths and
-        concentration/orbit probabilities, when present, are already included.
+        Nonnegative number weights at each node. Quadrature sources use expected
+        counts, already including integration-cell widths and concentration/orbit
+        probabilities when present. Resolved tree events use unit counts; their
+        metadata records this realized-count interpretation.
     host_history : HostMassHistory
         Fixed host growth and cosmology, distinct from this incoming source.
     concentration : array_like, shape (n,), optional
@@ -217,9 +219,11 @@ class SubhaloAccretionHistory:
     Notes
     -----
     The represented measure is sum_i weights[i] delta_(mass[i], redshift[i]).
-    Its normalization is an expected number, with no requirement to sum to one.
-    It contains one-point abundance information rather than correlated merger
-    tree realizations. Coordinate arrays are copied into immutable storage.
+    Its normalization is the expected count for an intensity model, or the
+    realized count for events extracted from a tree, with no requirement to sum
+    to one. The measure contains one-point event information. Ancestry, merger
+    delays and event correlations require additional information when building
+    a tree from it. Coordinate arrays are copied into immutable storage.
     """
 
     mass: np.ndarray
@@ -231,7 +235,7 @@ class SubhaloAccretionHistory:
     identifier: str = field(init=False)
 
     def __post_init__(self) -> None:
-        """Freeze aligned source nodes and protect the expected-count convention.
+        """Freeze aligned source nodes and protect nonnegative number weights.
 
         Raises
         ------
@@ -273,12 +277,13 @@ class SubhaloAccretionHistory:
 
     @property
     def total_number(self) -> float:
-        """Return the expected number accreted over the represented domain.
+        """Return the integrated number accreted over the represented domain.
 
         Returns
         -------
         float
-            Sum of the incoming expected-count weights.
+            Sum of the incoming weights: an expected or realized count according
+            to the explicitly chosen source interpretation.
         """
         return self.integrate(np.ones_like(self.mass))
 
