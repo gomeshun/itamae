@@ -356,6 +356,12 @@ def _canonical(value: Any) -> Any:
         If an unsupported object or nonstring mapping key is supplied.
     ValueError
         If numerical state contains nonfinite values.
+
+    Notes
+    -----
+    Array bytes use a common byte order and contiguous layout, while shape
+    describes the original array, including zero-dimensional inputs. This
+    keeps distinct model axes from sharing a compiled dependency identity.
     """
     if isinstance(value, np.ndarray):
         if value.dtype.kind not in "biuf":
@@ -365,7 +371,7 @@ def _canonical(value: Any) -> Any:
         canonical = np.ascontiguousarray(value.astype(value.dtype.newbyteorder("<")))
         return {
             "array_dtype": canonical.dtype.str,
-            "shape": list(canonical.shape),
+            "shape": list(value.shape),
             "sha256": hashlib.sha256(canonical.tobytes()).hexdigest(),
         }
     if isinstance(value, np.generic):

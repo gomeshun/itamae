@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from itamae.accretion import HostMassHistory, SubhaloAccretionHistory
-from itamae.compilation import AccuracyTarget
+from itamae.compilation import AccuracyTarget, dependency_key
 from itamae.cosmology import NativeFlatLCDM
 from itamae.evolution import (
     BoundMassThreshold,
@@ -136,6 +136,30 @@ class _CountingLaw:
         return np.full(np.shape(mass), self.rate)
 
 
+class _StateKeySolver:
+    """Supply numerical mass transport with a dependency key as its sole identity.
+
+    Notes
+    -----
+    The characteristic algorithm and its state declaration are shared with the
+    built-in solver, while this independent provider exposes no ``identifier``.
+    Three-by-three tables limit work for the constant-rate analytic comparison;
+    local ODE tolerances control integration rather than physical calibration.
+    Both direct transport and compilation must preserve this provider's
+    declared numerical identity in the resulting population provenance.
+    """
+
+    method = "DOP853"
+    rtol = 1e-9
+    atol = 1e-11
+    n_mass = 3
+    n_redshift = 3
+    max_refinements = 0
+    state_key = CharacteristicSolver.state_key
+    log_retention = CharacteristicSolver.log_retention
+    compile = CharacteristicSolver.compile
+
+
 def test_direct_evolution_conserves_count_and_matches_analytic_mass():
     """Compare direct transport with an exact exponential mass characteristic.
 
@@ -174,6 +198,46 @@ def test_direct_evolution_conserves_count_and_matches_analytic_mass():
     assert np.all(columns["rmax"] <= columns["r_trunc"])
     assert np.all(columns["vmax"] > 0)
     assert result.metadata["model_identifier"] == model.identifier
+    assert result.metadata["solver_identifier"] == model.solver.identifier
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_state_key_only_solver_evolves_with_provenance(compiled):
+    """Retain reproducible populations from solvers declaring only their state.
+
+    Parameters
+    ----------
+    compiled : bool
+        Exercise either direct integration or a source-independent response
+        compiled for the fixed host and target redshift.
+
+    Notes
+    -----
+    A solver with ``state_key()`` supplies the same characteristic equation as
+    the built-in provider but has no separate identifier. Two incoming nodes
+    must evolve to the independent exponential solution at relative tolerance
+    2e-9, retain their exact counts, and record the solver's dependency key.
+    An exception or a missing/different identity would prevent reproducible
+    use of an otherwise supported provider. This checks the solver contract
+    for a controlled constant-rate law, not every third-party implementation.
+    """
+    cosmology = NativeFlatLCDM()
+    host = _host(cosmology)
+    solver = _StateKeySolver()
+    model = _model(cosmology, solver=solver)
+    source = SubhaloAccretionHistory([1e6, 2e7], [1.0, 2.3], [2.0, 3.0], host_history=host)
+    if compiled:
+        model = model.compile(
+            domain=EvolutionDomain((1e5, 1e9), (0, 4), (0.5,)),
+            host_history=host,
+            accuracy=AccuracyTarget(rtol=1e-6),
+        )
+    result = model.evolve(source, z=0.5)
+    expected = source.mass * np.exp(-0.25 * (source.redshift - 0.5))
+    np.testing.assert_allclose(result.columns["m_bound"], expected, rtol=2e-9)
+    np.testing.assert_array_equal(result.weights, source.weights)
+    assert result.metadata["solver_identifier"] == dependency_key(solver)
+    assert result.metadata["compiled"] is compiled
 
 
 def test_compile_reuses_response_for_new_sources_without_law_calls():
@@ -213,6 +277,7 @@ def test_compile_reuses_response_for_new_sources_without_law_calls():
     assert law.calls > compile_calls
     assert second_result.columns["m_bound"][0] == second.mass[0]
     assert first_result.metadata["source_identifier"] != second_result.metadata["source_identifier"]
+    assert first_result.metadata["solver_identifier"] == model.solver.identifier
 
 
 def test_power_law_response_matches_independent_nonlinear_solution():
@@ -297,7 +362,9 @@ def test_explicit_disruption_and_concentration_quadrature_count_once():
     counts already integrated. A retained-fraction threshold disrupts only the
     early node, leaving all rows and physical masses present. Counts must be
     multiplied once, source/model concentration ownership must be unambiguous,
-    and unsupported host mass conventions must fail. These assertions protect
+    and unsupported host mass conventions must fail. The Boolean physical
+    survival column and floating-point survival weight must be immutable, so
+    later access preserves the expected counts. These assertions protect
     measure semantics, not a physical disruption calibration.
     """
     cosmology = NativeFlatLCDM()
@@ -313,6 +380,13 @@ def test_explicit_disruption_and_concentration_quadrature_count_once():
     np.testing.assert_array_equal(result.weights, [2, 3, 0])
     np.testing.assert_array_equal(result.catalog.weights["weight_base"], [2, 3, 4])
     assert len(result.columns["m_bound"]) == 3 and np.all(result.columns["m_bound"] > 0)
+    assert result.columns["alive"].dtype == np.dtype(bool)
+    for values in (result.columns["alive"], result.catalog.weights["weight_survival"]):
+        with pytest.raises(ValueError):
+            values[0] = 0
+        with pytest.raises(ValueError):
+            values.flags.writeable = True
+    assert result.total_number == 5.0
     with pytest.raises(ValueError, match="once"):
         _model(cosmology).evolve(source, z=0)
     with pytest.raises(ValueError, match="concentration"):

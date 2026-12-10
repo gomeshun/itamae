@@ -194,7 +194,9 @@ class PowerSpectrum:
         growth_identifier : str
             Complete growth prescription identity.
         cosmology_identifier : str, optional
-            Parameters shared with the reference spectrum and growth.
+            Parameters shared with the reference spectrum and growth. Defaults
+            to the reference spectrum's ``cosmology_identifier`` when present.
+            An explicit identity must agree with a tagged reference.
         component : str
             Matter component whose growth is modeled.
 
@@ -210,6 +212,11 @@ class PowerSpectrum:
         """
         if not callable(power) or not isinstance(getattr(power, "identifier", None), str):
             raise ValueError("Reference power requires a callable and physical identifier.")
+        reference_cosmology = getattr(power, "cosmology_identifier", None)
+        if cosmology_identifier is None:
+            cosmology_identifier = reference_cosmology
+        elif reference_cosmology is not None and cosmology_identifier != reference_cosmology:
+            raise ValueError("Reference power cosmology must match cosmology_identifier.")
         if (
             not callable(growth_function)
             or not isinstance(growth_identifier, str)

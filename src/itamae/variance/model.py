@@ -533,16 +533,22 @@ class MassVariance:
         Raises
         ------
         ValueError
-            If empirical value or derivative targets remain unmet.
+            If empirical value or derivative targets remain unmet, or the
+            source dependencies or domain change during compilation.
 
         Notes
         -----
-        Cubic interpolation uses ln(M) and z; ln(S) is interpolated when all
-        grid values are positive. Derivatives are obtained from that same
-        interpolant. Independent cell-interior checks include S, dS/dlnM and
-        dS/dz. At a singleton redshift only mass interpolation is available;
-        redshift derivatives use the source evaluator explicitly. This is a
-        finite numerical check, not a rigorous bound over the full domain.
+        Cubic interpolation uses ln(M) and z. Strictly positive grids
+        interpolate ln(S). Grids containing zeros interpolate sqrt(S) and
+        square the interpolant, ensuring nonnegative values; derivatives
+        follow the same transformation by the chain rule. Zero plateaus are
+        approximated within the requested error budgets. Independent
+        cell-interior checks include S, dS/dlnM and dS/dz. At a singleton
+        redshift only mass interpolation is available; redshift derivatives
+        use the source evaluator explicitly. The compiled object retains
+        snapshots of its physical dependencies and domain and checks these
+        before reuse. This is a finite numerical check, not a rigorous bound
+        over the full domain.
         """
         if not isinstance(domain, MassRedshiftDomain):
             raise TypeError("domain must be a MassRedshiftDomain.")
@@ -556,12 +562,13 @@ class MassVariance:
         if not isinstance(accuracy, AccuracyTarget):
             raise TypeError("accuracy must be an AccuracyTarget.")
         source_identifier = self.identifier
+        source_context = _variance_context(self)
         current = domain
         for refinement in range(max_refinements + 1):
             mass = current.mass_nodes
             redshift = current.redshift_nodes
             values = self(mass[:, None], redshift[None, :])
-            if self.identifier != source_identifier:
+            if self.identifier != source_identifier or _variance_context(self) != source_context:
                 raise ValueError("Mass variance source changed during compilation.")
             evaluator = _SplineVarianceEvaluator(self, current, values)
             compiled = replace(self, evaluator=evaluator, domain=current, accuracy_report=None)
@@ -611,9 +618,12 @@ class MassVariance:
                 max_scaled_error=value_error,
                 derivative_max_scaled_error=derivative_error,
                 sample_count=cm.size,
-                method="cubic interpolation versus source at grid and cell thirds; finite check",
+                method=(
+                    f"cubic {'ln(S)' if evaluator.logarithmic else 'sqrt(S)'} interpolation "
+                    "versus source at grid and cell thirds; finite check"
+                ),
             )
-            if self.identifier != source_identifier:
+            if self.identifier != source_identifier or _variance_context(self) != source_context:
                 raise ValueError("Mass variance source changed during compilation.")
             if report.passed:
                 return replace(compiled, accuracy_report=report)
@@ -628,6 +638,37 @@ class MassVariance:
             f"value scaled error={value_error:.3g}, derivative={derivative_error:.3g}. "
             "Increase grid resolution/refinements or inspect source smoothness."
         )
+
+
+def _variance_context(model: MassVariance) -> tuple[str | None, ...]:
+    """Snapshot the physical inputs and bounded domain of a mass variance.
+
+    Parameters
+    ----------
+    model : MassVariance
+        Direct or compiled variance whose declared dependencies are read.
+
+    Returns
+    -------
+    tuple of str or None
+        Content identities of power, Fourier window, mass-radius relation,
+        cosmology and domain, in that order. The numerical evaluator is
+        excluded so a table can preserve its direct source's physical inputs.
+
+    Notes
+    -----
+    Keeping the domain identity as a string records both bounds and grid
+    resolution independently of later object replacement. This prevents
+    reuse of a smoothing table with a changed mass assignment, cosmology
+    or claimed validity range while accepting equivalent dependency objects.
+    """
+    return (
+        dependency_key(model.power) if model.power is not None else None,
+        dependency_key(model.window) if model.window is not None else None,
+        dependency_key(model.mass_radius) if model.mass_radius is not None else None,
+        model.cosmology_identifier,
+        model.domain.identifier if model.domain is not None else None,
+    )
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -645,13 +686,19 @@ class _SplineVarianceEvaluator:
 
     Notes
     -----
-    Source identities are checked on use so changed model parameters cannot
-    silently reuse the table. Custom callbacks must honor their identity
-    contract because arbitrary Python closure mutations are not introspected.
+    Source and owning-model identities are compared with compilation
+    snapshots before every value or derivative. The owning domain records
+    the actual table, while the source may retain a different validity
+    domain. A positive grid interpolates ln(S); a grid containing zeros
+    interpolates sqrt(S) and returns its square, with coherent chain-rule
+    derivatives. Custom callbacks must honor their declared identities;
+    arbitrary Python closure mutations require an updated provider identity.
     """
 
     source: MassVariance
     source_identifier: str
+    source_context: tuple[str | None, ...]
+    compiled_context: tuple[str | None, ...]
     domain: MassRedshiftDomain
     spline: Any
     logarithmic: bool
@@ -671,7 +718,7 @@ class _SplineVarianceEvaluator:
             S values on the domain tensor grid.
         """
         logarithmic = bool(np.all(values > 0))
-        tabulated = np.log(values) if logarithmic else values
+        tabulated = np.log(values) if logarithmic else np.sqrt(values)
         lm, redshift = np.log(domain.mass_nodes), domain.redshift_nodes
         if len(redshift) == 1:
             spline = CubicSpline(lm, tabulated[:, 0], extrapolate=False)
@@ -681,6 +728,9 @@ class _SplineVarianceEvaluator:
             )
         object.__setattr__(self, "source", source)
         object.__setattr__(self, "source_identifier", source.identifier)
+        source_context = _variance_context(source)
+        object.__setattr__(self, "source_context", source_context)
+        object.__setattr__(self, "compiled_context", (*source_context[:-1], domain.identifier))
         object.__setattr__(self, "domain", domain)
         object.__setattr__(self, "spline", spline)
         object.__setattr__(self, "logarithmic", logarithmic)
@@ -694,7 +744,11 @@ class _SplineVarianceEvaluator:
         str
             Numerical table identity, including the source evaluator.
         """
-        return f"spline:{self.domain.identifier};logS={self.logarithmic};source={self.source_identifier}"
+        transform = "ln(S)" if self.logarithmic else "sqrt(S)"
+        return (
+            f"spline:v2:{self.compiled_context[-1]};transform={transform};"
+            f"source={self.source_identifier};source-domain={self.source_context[-1]}"
+        )
 
     def evaluate(
         self, model: MassVariance, mass: Any, z: Any, *, wrt: str | None = None
@@ -718,10 +772,21 @@ class _SplineVarianceEvaluator:
         Raises
         ------
         ValueError
-            If the underlying source identity has changed.
+            If the source or owning physical dependencies/domain differ
+            from their compilation snapshots, or a query is outside the
+            actual table domain. Rebuild from the intended source model.
         """
-        if self.source.identifier != self.source_identifier:
+        if (
+            self.source.identifier != self.source_identifier
+            or _variance_context(self.source) != self.source_context
+        ):
             raise ValueError("Mass variance source changed; compile a new table.")
+        if _variance_context(model) != self.compiled_context:
+            raise ValueError(
+                "Compiled mass variance dependencies or domain changed; "
+                "compile a new table from the source model."
+            )
+        self.domain.validate(mass, z)
         lm = np.log(mass)
         singleton = self.domain.z_min == self.domain.z_max
         if singleton and wrt == "redshift":
@@ -729,7 +794,7 @@ class _SplineVarianceEvaluator:
         raw = np.asarray(self.spline(lm) if singleton else self.spline.ev(lm, z)).reshape(
             mass.shape
         )
-        value = np.exp(raw) if self.logarithmic else raw
+        value = np.exp(raw) if self.logarithmic else raw**2
         if wrt is None:
             return value
         if singleton:
@@ -737,6 +802,5 @@ class _SplineVarianceEvaluator:
         else:
             derivative = self.spline.ev(lm, z, dx=int(wrt != "redshift"), dy=int(wrt == "redshift"))
         derivative = np.asarray(derivative).reshape(mass.shape)
-        if self.logarithmic:
-            derivative = value * derivative
+        derivative = value * derivative if self.logarithmic else 2 * raw * derivative
         return derivative / mass if wrt == "mass" else derivative

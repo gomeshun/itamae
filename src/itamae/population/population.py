@@ -11,8 +11,8 @@ import numpy as np
 from itamae.types import CATALOG_SCHEMA_VERSION, CatalogMetadata, WeightedSubhaloCatalog
 
 
-def _flat_array(value: Any, name: str) -> np.ndarray:
-    """Freeze aligned physical columns without converting Boolean survival flags.
+def _flat_array(value: Any, name: str, *, dtype: type | None = None) -> np.ndarray:
+    """Freeze aligned real values after any requested numerical dtype conversion.
 
     Parameters
     ----------
@@ -20,11 +20,15 @@ def _flat_array(value: Any, name: str) -> np.ndarray:
         Finite real one-dimensional coordinate or statistical weight.
     name : str
         Physical column name for diagnostics.
+    dtype : type, optional
+        Output numerical type. Omission retains the original type, including
+        Boolean physical survival flags. Weight factors request float64 before
+        their storage becomes immutable.
 
     Returns
     -------
     numpy.ndarray
-        Immutable array retaining numerical/Boolean dtype and shape.
+        Immutable array retaining shape and using the requested or original dtype.
 
     Raises
     ------
@@ -34,6 +38,7 @@ def _flat_array(value: Any, name: str) -> np.ndarray:
     array = np.asarray(value)
     if array.ndim != 1 or array.dtype.kind not in "biuf" or np.any(~np.isfinite(array)):
         raise ValueError(f"{name} must be a finite real one-dimensional array.")
+    array = np.asarray(array, dtype=dtype)
     return np.frombuffer(array.tobytes(), dtype=array.dtype)
 
 
@@ -88,8 +93,9 @@ class SubhaloPopulation:
     Notes
     -----
     The normalization is E[N], rather than a probability normalized to unity.
-    Coordinate arrays are copied into immutable storage. Histogram methods
-    return numerical counts/densities and edges, ready for a plotting library.
+    Physical columns and weight factors are copied into immutable storage;
+    factors first use the catalogue's float64 count representation. Histogram
+    methods return numerical counts/densities and edges, ready for a plotting library.
     Poisson sampling realizes this intensity and adds no merger-tree correlations.
     """
 
@@ -132,7 +138,9 @@ class SubhaloPopulation:
             raise ValueError("Population redshift must be one finite nonnegative number.")
         frozen_columns = {name: _flat_array(value, name) for name, value in columns.items()}
         factors = weights if isinstance(weights, Mapping) else {"weight_base": weights}
-        frozen_weights = {name: _flat_array(value, name) for name, value in factors.items()}
+        frozen_weights = {
+            name: _flat_array(value, name, dtype=float) for name, value in factors.items()
+        }
         provenance = dict(
             metadata.as_mapping() if isinstance(metadata, CatalogMetadata) else (metadata or {})
         )

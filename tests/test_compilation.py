@@ -131,6 +131,47 @@ def test_dependency_identity_tracks_content_and_rejects_implicit_object_identity
         dependency_key(object())
 
 
+def test_dependency_identity_preserves_array_shape():
+    """Distinguish scalar coefficients from arrays with explicit model axes.
+
+    Notes
+    -----
+    Zero-, one-, and two-dimensional arrays contain the same single floating
+    value and have identical data bytes. Their dependency keys must still
+    differ because array axes can change a scientific provider's behavior.
+    This verifies declared shape identity, not undeclared callback state.
+    """
+    value = np.array(0.2)
+    keys = {
+        dependency_key(MutablePrescription(value)),
+        dependency_key(MutablePrescription(value.reshape(1))),
+        dependency_key(MutablePrescription(value.reshape(1, 1))),
+    }
+    assert len(keys) == 3
+
+
+def test_dependency_identity_normalizes_byte_order_and_memory_layout():
+    """Reuse equivalent coefficients across array storage conventions.
+
+    Notes
+    -----
+    A controlled coefficient matrix is represented in little- and big-endian
+    storage, Fortran order, and a noncontiguous view. Equal values, dtypes,
+    and logical shapes must yield the same dependency key. This protects
+    reproducible cache reuse while leaving physical calibration outside
+    the serialization contract.
+    """
+    values = np.array([[0.2, 0.4], [0.6, 0.8]], dtype="<f8")
+    expected = dependency_key(MutablePrescription(values))
+    equivalent = (
+        values.astype(">f8"),
+        np.asfortranarray(values),
+        np.repeat(values, 2, axis=1)[:, ::2],
+    )
+    for coefficients in equivalent:
+        assert dependency_key(MutablePrescription(coefficients)) == expected
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [dict(rtol=-1), dict(atol=np.nan), dict(rtol=True), dict(rtol=0, atol=0)],

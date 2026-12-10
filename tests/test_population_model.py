@@ -117,6 +117,70 @@ def test_population_inputs_and_epoch_remain_immutable():
         SubhaloPopulation({"m_bound": [1e5]}, [1.0], redshift=1.0, metadata={"redshift": 0.0})
 
 
+@pytest.mark.parametrize("dtype", [np.bool_, np.int64, np.float32, np.float64])
+@pytest.mark.parametrize("factorized", [False, True])
+def test_population_weight_storage_remains_immutable_after_conversion(dtype, factorized):
+    """Keep expected counts fixed across supported input numerical representations.
+
+    Parameters
+    ----------
+    dtype : numpy dtype
+        Boolean, integer, single-precision or double-precision weight input.
+    factorized : bool
+        Supply final expected counts directly or as named base/survival factors.
+
+    Notes
+    -----
+    Controlled zero/one weights describe two surviving nodes and are exactly
+    representable in every selected dtype. Their product is unchanged when
+    represented as two independent factors. Caller mutation and attempted
+    writes to stored factors must preserve the exact count of two and the
+    1.01e7 Msun weighted mass. Stored factors use float64, while the physical
+    survival column retains Boolean dtype. This guards snapshot reproducibility
+    through dtype conversion, not the physical origin of the supplied counts.
+    """
+    weight = np.array([1, 0, 1], dtype=dtype)
+    alive = np.array([True, False, True])
+    factors = {"weight_base": weight, "weight_survival": weight} if factorized else weight
+    population = SubhaloPopulation(
+        {"m_bound": [1e5, 1e6, 1e7], "alive": alive}, factors, redshift=0.0
+    )
+    weight[:] = 0
+    alive[:] = False
+    for values in population.catalog.weights.values():
+        assert values.dtype == np.dtype(np.float64)
+        with pytest.raises(ValueError):
+            values[0] = 0
+        with pytest.raises(ValueError):
+            values.flags.writeable = True
+    assert population.columns["alive"].dtype == np.dtype(bool)
+    np.testing.assert_array_equal(population.columns["alive"], [True, False, True])
+    np.testing.assert_array_equal(population.weights, [1.0, 0.0, 1.0])
+    assert population.total_number == 2.0
+    assert population.integrate("m_bound") == 1.01e7
+
+
+@pytest.mark.parametrize("weight", [[1.0 + 1.0j], ["1.0"], [np.nan], [np.inf]])
+def test_population_rejects_nonreal_and_nonfinite_weights(weight):
+    """Validate real finite counts before normalizing their storage dtype.
+
+    Parameters
+    ----------
+    weight : array_like, shape (1,)
+        Complex, textual or nonfinite input that cannot define a real finite
+        expected number for the single physical node.
+
+    Notes
+    -----
+    Float conversion must preserve the explicit real-number validation rather
+    than discarding an imaginary part or parsing a string. Each malformed input
+    must raise ValueError before constructing a population. This tests input
+    interpretation; valid weight normalization is checked separately.
+    """
+    with pytest.raises(ValueError, match="finite real"):
+        SubhaloPopulation({"m_bound": [1e5]}, weight, redshift=0.0)
+
+
 def test_poisson_sampling_uses_explicit_random_state():
     """Reproduce independent count realizations from identical explicit generators.
 

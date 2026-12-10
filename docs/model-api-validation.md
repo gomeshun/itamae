@@ -7,12 +7,47 @@ This implementation is based on `gomeshun/itamae`'s `itamae-migration` revision
 for this shared library. Validation targets the physical-object API, numerical
 response reuse, and the existing numerical building blocks it uses.
 
-The baseline suite contained 343 tests. The updated suite contains **391 tests**,
-all passing locally in the repository's locked Python 3.12 environment. The 48
+The baseline suite contained 343 tests. The initial object-API revision
+`9932996c5604ffa75ecdfb95190244d9f0b1ba08` contained **391 tests**, all passing
+locally in the repository's locked Python 3.12 environment. The 48
 additional cases cover independent scientific references, explicit input
 contracts, and the complete public workflow. Existing tests were retained;
 the density-conversion explanation in `test_cosmology.py` was updated to point
 to the new dedicated unit test.
+
+## PR #32 review follow-up
+
+The follow-up starts from the initial object-API revision above. Regression
+cases were run against that revision before changing the implementation,
+reproducing all six reviewed failure modes. The fixes preserve the physical
+model API and make its declared identity and immutability contracts effective.
+
+| Review | Protected behavior |
+| --- | --- |
+| [Reference-spectrum cosmology](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569127) | Separable growth inherits a known cosmology; an explicitly conflicting tag raises before a mislabeled spectrum can reach variance construction |
+| [Compiled-variance ownership](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569180) | Values and derivatives validate the owning physics and domain as well as the original source state, including single-epoch redshift derivatives |
+| [Dependency array shape](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569240) | Zero-dimensional, one-dimensional and two-dimensional singleton arrays have distinct keys; equivalent byte orders and layouts share a key |
+| [Custom solver identity](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569279) | Solvers exposing only `state_key()` support both direct and compiled evolution, with their dependency key retained in population provenance |
+| [Immutable population weights](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569314) | Boolean, integer and floating-point factors become immutable after float64 normalization, including actual disruption survival factors; physical Boolean columns retain their dtype |
+| [Zero-containing variance tables](https://github.com/gomeshun/itamae/pull/32#discussion_r4866569352) | Interpolating sqrt(S), then squaring, preserves nonnegative S; derivatives follow the same interpolant through the chain rule, with zero plateaus checked against explicit absolute budgets |
+
+The interpolation checks remain empirical finite-sample comparisons against
+the declared source, with independent analytic and finite-difference checks in
+the regression suite. They cover both mass-only and mass-redshift tables.
+
+The follow-up suite passes **429 tests** in the locked Python 3.12 environment,
+adding 38 cases to the initial object-API suite. The existing scientific
+assertions are retained, including the original varied-redshift reuse check.
+Ruff lint and formatting checks pass for all 100 Python files, and mypy passes
+for all 58 source files. The full suite includes the executable public workflow
+and its count-conservation and direct-versus-compiled evolution checks.
+
+The controlled quartic zero-plateau regression uses `rtol=1e-3`, `atol=1e-4`
+for S and `derivative_rtol=1e-2`, `derivative_atol=1e-3` for its derivatives.
+Its coarse four-node table must fail the accuracy target cleanly with no
+refinements; allowing the default refinement budget must meet the target.
+Off-grid values remain nonnegative, and finite differences of those returned
+values agree with the exposed derivatives within `rtol=1e-6`, `atol=1e-9`.
 
 ## Scientific purpose of the added tests
 
@@ -33,7 +68,7 @@ failure criterion. The new test set introduces no historical test retirements
 or weakened scientific assertions. Source-linked historical review material
 remains unchanged.
 
-## Complete workflow result
+## Initial object-API workflow result
 
 Run `uv run python scripts/model_workflow.py` after installing the checkout.
 The example has a scale-free spectrum with matter-only growth, an explicit
@@ -65,7 +100,7 @@ These numbers describe this controlled example and the selected reference
 solvers. They establish neither a calibrated SASHIMI prediction nor a universal
 error guarantee for other laws, domains or observables.
 
-## Development and packaging checks
+## Initial object-API development and packaging checks
 
 The local checks use the versions pinned in `uv.lock`:
 

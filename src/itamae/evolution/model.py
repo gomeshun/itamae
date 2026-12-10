@@ -576,8 +576,11 @@ class SubhaloEvolutionModel:
     disruption : callable, optional
         ``(mass, incoming_mass, initial_fields, evolved_fields) -> bool mask``.
         Omission retains all evolved nodes.
-    solver : CharacteristicSolver, optional
-        Numerical method and controls, fixed at construction.
+    solver : CharacteristicSolver or compatible object, optional
+        Numerical method and controls, fixed at construction. Providers expose
+        ``log_retention()``, ``compile()``, and a stable ``state_key()`` or
+        ``identifier``. Population provenance retains a supplied identifier or
+        uses the dependency key derived from the declared state.
 
     Notes
     -----
@@ -852,7 +855,8 @@ class SubhaloEvolutionModel:
             "cosmology_identifier": self.cosmology.identifier,
             "host_identifier": host.identifier,
             "source_identifier": accretion_history.identifier,
-            "solver_identifier": self.solver.identifier,
+            "solver_identifier": getattr(self.solver, "identifier", None)
+            or dependency_key(self.solver),
             "compiled": self.compiled,
             "mass_definition_at_accretion": "200c",
         }

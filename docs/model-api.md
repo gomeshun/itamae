@@ -52,7 +52,9 @@ identity; this change does not ship CAMB/CLASS adapters or import those packages
 comoving `k` in Mpc^-1 and power in Mpc^3. Scalar and array inputs broadcast.
 Scale-dependent growth can be implemented directly in `evaluator(k, z)`.
 `PowerSpectrum.from_reference` explicitly selects `P(k,z)=D(z)**2 P(k,0)` and
-requires `D(0)=1`. `with_power_ratio` multiplies by an already squared
+requires `D(0)=1`. It inherits the reference spectrum's cosmology identity;
+an explicitly supplied identity must agree with a tagged reference.
+`with_power_ratio` multiplies by an already squared
 `P_modified/P_base`; its ratio is applied exactly once.
 
 The Colossus conversions are numerical `k_colossus=k/h`,
@@ -86,11 +88,19 @@ derivatives use the existing analytic moving-boundary expression. A
 partial derivatives, keeping the same public interface.
 
 `compile(domain=MassRedshiftDomain(...), accuracy=...)` constructs a bounded
-interpolant in ln M and z. Positive tables interpolate ln S. Values and
-derivatives come from the same spline. Grid nodes and two interior offsets
+interpolant in ln M and z. Strictly positive tables interpolate ln S. Tables
+containing zeros interpolate sqrt(S) and square the interpolant, preserving
+nonnegative variance. Values and derivatives come from the same transformed
+spline through the chain rule. Zero plateaus are approximated subject to the
+declared absolute accuracy budget. Grid nodes and two interior offsets
 in every cell are compared with the source evaluator; values, dS/dln M and
 dS/dz have separately reported checks. A single-epoch table interpolates
 mass only, and explicitly delegates its redshift derivative to the source.
+
+Every evaluation checks the compiled physical dependencies and domain against
+the owning model, as well as the source evaluator's current identity. Changes
+to power, window, mass-radius relation, cosmology identity, or compilation
+domain require a fresh table compiled from the intended source model.
 
 Interpolation targets describe agreement with this direct numerical reference.
 The integration band, quadrature resolution, power model, and physical window
@@ -192,6 +202,12 @@ incoming bounds, and output epoch. Mutable mass laws expose `state_key()`
 containing all coefficients and captured physical dependencies. A callback's
 memory address or label alone does not establish this identity.
 
+Custom solvers can declare their numerical identity through `identifier` or
+`state_key()`. Result provenance uses the explicit identifier when available
+and the dependency key for a solver exposing only `state_key()`. Array-valued
+state keys retain the original logical shape, including scalar arrays; byte
+order and memory layout are normalized for reproducible reuse.
+
 The source-independent response assumes independent evolution under fixed
 external conditions. Population-dependent host response or subhalo-subhalo
 coupling requires a different solver; reweighting one fixed response would
@@ -201,6 +217,8 @@ then represent a different approximation.
 
 `SubhaloPopulation` wraps the existing `WeightedSubhaloCatalog` at one output
 redshift. It retains named weight factors, structural columns, and provenance.
+Weight factors are normalized to float64 before becoming immutable; physical
+columns retain their supplied dtypes, including boolean survival flags.
 The fundamental operation is `integrate(observable)=sum_i w_i O_i`.
 `total_number` is `integrate(1)`; it is generally different from the number
 of quadrature nodes.

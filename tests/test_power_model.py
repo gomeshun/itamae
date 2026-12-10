@@ -3,7 +3,9 @@
 import numpy as np
 import pytest
 
-from itamae.power import PowerSpectrum, TabulatedPowerSpectrum
+from itamae.cosmology import Cosmology, CosmologyParameters
+from itamae.power import PowerSpectrum, SharpKWindow, TabulatedPowerSpectrum
+from itamae.variance import QuadratureVarianceEvaluator
 
 
 def nonseparable_power(k, z):
@@ -97,6 +99,103 @@ def test_reference_growth_and_power_ratio_are_applied_once():
     np.testing.assert_array_equal(
         modified.integration_breakpoints, reference.integration_breakpoints
     )
+
+
+@pytest.mark.parametrize(
+    "reference_cosmology, explicit_cosmology, expected_cosmology",
+    [
+        ("synthetic-a", None, "synthetic-a"),
+        ("synthetic-a", "synthetic-a", "synthetic-a"),
+        (None, "synthetic-a", "synthetic-a"),
+        (None, None, None),
+    ],
+)
+def test_reference_growth_preserves_cosmological_identity(
+    reference_cosmology, explicit_cosmology, expected_cosmology
+):
+    """Keep cosmological provenance when adding separable redshift evolution.
+
+    Parameters
+    ----------
+    reference_cosmology : str or None
+        Parameter identity attached to the controlled reference spectrum.
+    explicit_cosmology : str or None
+        Identity supplied to the separable-growth construction.
+    expected_cosmology : str or None
+        Required identity of the resulting spectrum.
+
+    Notes
+    -----
+    A tagged reference must retain its identity, both with the default and
+    with an agreeing explicit tag. An untagged reference permits an explicit
+    declaration or remains untagged. The synthetic spectrum and growth law
+    test provenance transport, independently of their physical calibration.
+    """
+    reference = PowerSpectrum(
+        nonseparable_power,
+        identifier="controlled-reference",
+        cosmology_identifier=reference_cosmology,
+    )
+    power = PowerSpectrum.from_reference(
+        reference,
+        growth_function=controlled_growth,
+        growth_identifier="D=1/(1+z)",
+        cosmology_identifier=explicit_cosmology,
+    )
+    assert power.cosmology_identifier == expected_cosmology
+
+
+def test_reference_growth_rejects_conflicting_cosmological_identity():
+    """Reject reassignment of a known spectrum to another cosmology.
+
+    Notes
+    -----
+    The two synthetic labels represent distinct parameter sets while the
+    numerical reference and growth are held fixed. Construction must raise
+    on the conflict, protecting downstream variance calculations from
+    mislabeled power. No numerical cosmological accuracy is established.
+    """
+    reference = PowerSpectrum(
+        nonseparable_power,
+        identifier="controlled-reference",
+        cosmology_identifier="synthetic-a",
+    )
+    with pytest.raises(ValueError, match="cosmology"):
+        PowerSpectrum.from_reference(
+            reference,
+            growth_function=controlled_growth,
+            growth_identifier="D=1/(1+z)",
+            cosmology_identifier="synthetic-b",
+        )
+
+
+def test_reference_growth_retains_mass_variance_cosmology_guard():
+    """Keep the variance-background consistency check through growth wrapping.
+
+    Notes
+    -----
+    Two controlled flat cosmologies differ only in their matter fraction.
+    A reference tagged with the first parameter set is wrapped with the
+    exact synthetic growth law. The second cosmology must reject that power
+    before constructing a variance. Matching the first remains supported.
+    This checks parameter provenance, not growth or quadrature accuracy.
+    """
+    first = Cosmology(CosmologyParameters(omega_m0=0.3, h=0.7))
+    second = Cosmology(CosmologyParameters(omega_m0=0.4, h=0.7))
+    reference = PowerSpectrum(
+        nonseparable_power,
+        identifier="controlled-reference",
+        cosmology_identifier=first.parameters.identifier,
+    )
+    power = PowerSpectrum.from_reference(
+        reference,
+        growth_function=controlled_growth,
+        growth_identifier="D=1/(1+z)",
+    )
+    evaluator = QuadratureVarianceEvaluator(0.1, 10.0, n_k=17)
+    first.mass_variance(power=power, window=SharpKWindow(), evaluator=evaluator)
+    with pytest.raises(ValueError, match="cosmology"):
+        second.mass_variance(power=power, window=SharpKWindow(), evaluator=evaluator)
 
 
 def test_power_provider_identity_tracks_declared_mutable_state():
