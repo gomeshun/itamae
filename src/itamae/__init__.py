@@ -29,6 +29,14 @@ from .evolution import (
 )
 from .population import SubhaloPopulation
 from .power import PowerSpectrum, SharpKWindow, SphericalTopHatWindow, TabulatedPowerSpectrum
+from .trees import (
+    BinarySplitSolver,
+    ConsistentTreesReader,
+    EPSMergerTreeGenerator,
+    MergerForest,
+    MergerTree,
+    UchuuHDF5Reader,
+)
 from .variance import (
     CallableVarianceEvaluator,
     MassVariance,
@@ -40,13 +48,16 @@ __all__ = [
     "AccuracyReport",
     "AccuracyTarget",
     "BackendConfig",
+    "BinarySplitSolver",
     "BoundMassThreshold",
     "CallableVarianceEvaluator",
     "CharacteristicSolver",
     "ColossusLinearPower",
+    "ConsistentTreesReader",
     "ConstantConcentration",
     "Cosmology",
     "CosmologyParameters",
+    "EPSMergerTreeGenerator",
     "EvolutionDomain",
     "ExtendedPressSchechter",
     "HomologousProfileEvolution",
@@ -55,6 +66,8 @@ __all__ = [
     "MassRedshiftDomain",
     "MassVariance",
     "MeanDensityMassRadius",
+    "MergerForest",
+    "MergerTree",
     "NFWInitialStructure",
     "Planck18",
     "Planck18Parameters",
@@ -67,5 +80,6 @@ __all__ = [
     "SubhaloEvolutionModel",
     "SubhaloPopulation",
     "TabulatedPowerSpectrum",
+    "UchuuHDF5Reader",
 ]
 __version__ = "0.3.0a1"
