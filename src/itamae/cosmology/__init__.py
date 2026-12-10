@@ -3,6 +3,8 @@
 from typing import TYPE_CHECKING, Any
 
 from .native import NativeFlatLCDM
+from .model import Cosmology, CosmologyParameters, Planck18, Planck18Parameters
+from .linear_power import ColossusLinearPower
 
 if TYPE_CHECKING:
     from .colossus import ColossusCosmology
@@ -34,4 +36,12 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(name)
 
 
-__all__ = ["NativeFlatLCDM", "ColossusCosmology"]
+__all__ = [
+    "Cosmology",
+    "CosmologyParameters",
+    "Planck18",
+    "Planck18Parameters",
+    "NativeFlatLCDM",
+    "ColossusCosmology",
+    "ColossusLinearPower",
+]

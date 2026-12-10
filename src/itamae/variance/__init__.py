@@ -13,8 +13,18 @@ from .cache import (
 )
 from .callable import CallableVarianceModel
 from .integrated import IntegratedVarianceModel
+from .model import (
+    CallableVarianceEvaluator,
+    MassVariance,
+    MeanDensityMassRadius,
+    QuadratureVarianceEvaluator,
+)
 
 __all__ = [
+    "CallableVarianceEvaluator",
+    "MassVariance",
+    "MeanDensityMassRadius",
+    "QuadratureVarianceEvaluator",
     "CallableVarianceModel",
     "IntegratedVarianceModel",
     "VARIANCE_CACHE_SCHEMA_VERSION",

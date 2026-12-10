@@ -1,0 +1,742 @@
+"""Mass variance as one physical function with interchangeable evaluators."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Any, Callable
+
+import numpy as np
+from scipy.interpolate import CubicSpline, RectBivariateSpline
+
+from itamae.compilation import AccuracyReport, AccuracyTarget, MassRedshiftDomain, dependency_key
+from itamae.power.model import PowerSpectrum
+
+from ._validation import aligned, coordinates, real_array
+from .integrated import IntegratedVarianceModel
+
+
+@dataclass(frozen=True, slots=True)
+class MeanDensityMassRadius:
+    r"""Assign comoving smoothing radii to Lagrangian halo masses.
+
+    Parameters
+    ----------
+    rho_mean : float
+        Present mean matter density in Msun/Mpc^3.
+    filter_scale : float
+        Positive coefficient in the Fourier window argument ``k R / c``.
+        Its value is an explicit model choice; one gives the usual top-hat
+        mass assignment. A calibrated sharp-k coefficient is supplied by the
+        physical model that adopts it.
+
+    Notes
+    -----
+    The geometric radius is :math:`R=(3M/(4\pi\rho_\mathrm{mean}))^{1/3}`.
+    The density is fixed at the reference epoch; using physical rho_m(z)
+    here would mix a comoving spectrum with an evolving mass assignment.
+    """
+
+    rho_mean: float
+    filter_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        """Validate the density and window-scale convention.
+
+        Raises
+        ------
+        ValueError
+            If a parameter is nonpositive, nonfinite or nonscalar.
+        """
+        for name in ("rho_mean", "filter_scale"):
+            value = real_array(getattr(self, name), name)
+            if value.ndim or value <= 0:
+                raise ValueError(f"{name} must be a positive finite scalar.")
+            object.__setattr__(self, name, float(value))
+
+    @property
+    def identifier(self) -> str:
+        """Identify the physical mass assignment.
+
+        Returns
+        -------
+        str
+            Mean density and filter-scale identity in canonical units.
+        """
+        return f"mean-density:{self.rho_mean:.17g};filter-scale={self.filter_scale:.17g}"
+
+    def __call__(self, mass: Any) -> np.ndarray:
+        """Return the comoving geometric smoothing radius.
+
+        Parameters
+        ----------
+        mass : array_like
+            Positive Lagrangian mass in Msun.
+
+        Returns
+        -------
+        numpy.ndarray
+            Radius in Mpc, with the mass input shape.
+        """
+        mass, _ = coordinates(mass, 0.0)
+        return np.cbrt(3.0 * mass / (4.0 * np.pi * self.rho_mean))
+
+
+@dataclass(frozen=True, slots=True)
+class _FixedRedshiftPower:
+    """Present one epoch of a two-coordinate spectrum to the existing integrator.
+
+    Parameters
+    ----------
+    power : PowerSpectrum
+        Physical spectrum in Mpc^3 at k in Mpc^-1.
+    redshift : float
+        Epoch whose scale-dependent power is integrated.
+    """
+
+    power: PowerSpectrum
+    redshift: float
+
+    @property
+    def identifier(self) -> str:
+        """Identify this epoch without assuming separable growth.
+
+        Returns
+        -------
+        str
+            Power identity and the fixed redshift.
+        """
+        return f"{self.power.identifier};z={self.redshift:.17g}"
+
+    @property
+    def integration_breakpoints(self) -> np.ndarray:
+        """Retain known power knots for the sharp-k integral.
+
+        Returns
+        -------
+        numpy.ndarray
+            Comoving wavenumbers in Mpc^-1.
+        """
+        return self.power.integration_breakpoints
+
+    def __call__(self, wavenumber: Any) -> np.ndarray:
+        """Evaluate this epoch's spectrum.
+
+        Parameters
+        ----------
+        wavenumber : array_like
+            Positive comoving wavenumber in Mpc^-1.
+
+        Returns
+        -------
+        numpy.ndarray
+            Physical power in Mpc^3.
+        """
+        return self.power(wavenumber, self.redshift)
+
+
+@dataclass(frozen=True, slots=True)
+class QuadratureVarianceEvaluator:
+    """Integrate mass variance using the existing finite-band quadrature.
+
+    Parameters
+    ----------
+    k_min, k_max : float
+        Positive comoving integration bounds in Mpc^-1.
+    n_k : int
+        Logarithmic wavenumber node count.
+    derivative_step : float
+        Relative logarithmic mass step for smooth-window derivatives.
+        Sharp-k mass derivatives use the moving integration boundary.
+    redshift_step : float
+        Finite-difference step times ``max(1, 1+z)`` for redshift derivatives.
+    chunk_size : int
+        Maximum mass rows in each vectorized integration allocation.
+    sharp_k_order : int
+        Gauss-Legendre order within fixed sharp-k integration cells.
+
+    Notes
+    -----
+    Each distinct redshift samples its own P(k,z). This preserves
+    scale-dependent growth. Integration bounds and node counts define a
+    numerical approximation; interpolation error checks are relative to this
+    evaluator and do not certify power truncation or quadrature accuracy.
+    """
+
+    k_min: float
+    k_max: float
+    n_k: int = 2049
+    derivative_step: float = 1e-4
+    redshift_step: float = 1e-4
+    chunk_size: int = 256
+    sharp_k_order: int = 8
+
+    def __post_init__(self) -> None:
+        """Validate finite-band numerical controls before evaluation.
+
+        Raises
+        ------
+        ValueError
+            If an integration interval or numerical control is invalid.
+        """
+        for name in ("k_min", "k_max", "derivative_step", "redshift_step"):
+            value = real_array(getattr(self, name), name)
+            if value.ndim or value <= 0:
+                raise ValueError(f"{name} must be a positive finite scalar.")
+        if self.k_min >= self.k_max:
+            raise ValueError("k_min must be smaller than k_max.")
+        for name, minimum in (("n_k", 3), ("chunk_size", 1), ("sharp_k_order", 2)):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, np.integer))
+                or value < minimum
+            ):
+                raise ValueError(f"{name} must be an integer >= {minimum}.")
+
+    @property
+    def identifier(self) -> str:
+        """Identify all quadrature and differentiation controls.
+
+        Returns
+        -------
+        str
+            Numerical prescription identity; chunk allocation is omitted.
+        """
+        return (
+            f"quadrature-v1:k={self.k_min:.17g},{self.k_max:.17g};n={self.n_k};"
+            f"dm={self.derivative_step:.17g};dz={self.redshift_step:.17g};"
+            f"sharp-order={self.sharp_k_order}"
+        )
+
+    def evaluate(
+        self, model: MassVariance, mass: Any, z: Any, *, wrt: str | None = None
+    ) -> np.ndarray:
+        """Evaluate S or a partial derivative with the same mass assignment.
+
+        Parameters
+        ----------
+        model : MassVariance
+            Bound spectrum, window and reference density.
+        mass, z : array_like
+            Broadcast Lagrangian mass in Msun and nonnegative redshift.
+        wrt : {None, 'mass', 'ln_mass', 'redshift'}
+            Derivative coordinate; other coordinates are fixed.
+
+        Returns
+        -------
+        numpy.ndarray
+            S, dS/dM in Msun^-1, or dimensionless dS/dlnM or dS/dz.
+        """
+        mass, redshift = coordinates(mass, z)
+        power, mass_radius = model.power, model.mass_radius
+        if power is None or mass_radius is None:
+            raise ValueError("Quadrature requires a power spectrum and mass-radius assignment.")
+        if wrt == "redshift":
+            step = self.redshift_step * np.maximum(1.0, 1.0 + redshift)
+            # A second-order forward formula retains the z>=0 domain at zero.
+            centered = redshift >= step
+            lower = np.where(centered, redshift - step, redshift)
+            upper = redshift + step
+            low = self.evaluate(model, mass, lower)
+            high = self.evaluate(model, mass, upper)
+            result = np.asarray((high - low) / (2.0 * step))
+            if np.any(~centered):
+                far = self.evaluate(
+                    model, mass[~centered], redshift[~centered] + 2.0 * step[~centered]
+                )
+                result[~centered] = (-3.0 * low[~centered] + 4.0 * high[~centered] - far) / (
+                    2.0 * step[~centered]
+                )
+            return result
+        result = np.empty(mass.shape, dtype=float)
+        for zi in np.unique(redshift):
+            mask = redshift == zi
+            integrated = IntegratedVarianceModel(
+                power=_FixedRedshiftPower(power, float(zi)),
+                window=model.window,
+                rho_mean=mass_radius.rho_mean,
+                filter_scale=mass_radius.filter_scale,
+                k_min=self.k_min,
+                k_max=self.k_max,
+                n_k=self.n_k,
+                derivative_step=self.derivative_step,
+                chunk_size=self.chunk_size,
+                sharp_k_order=self.sharp_k_order,
+            )
+            if wrt is None:
+                result[mask] = integrated.variance(mass[mask])
+            else:
+                result[mask] = integrated.dvariance_dmass(mass[mask])
+                if wrt == "ln_mass":
+                    result[mask] *= mass[mask]
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class CallableVarianceEvaluator:
+    """Supply an analytic or external approximation for the same S(M,z).
+
+    Parameters
+    ----------
+    value : callable
+        Dimensionless ``S(mass,z)`` at mass in Msun.
+    d_dlnm : callable
+        Partial derivative dS/dlnM with natural logarithm at fixed z.
+    d_dz : callable
+        Partial derivative dS/dz at fixed mass.
+    identifier : str
+        Complete physical and numerical identity of the approximation.
+
+    Notes
+    -----
+    Custom callbacks keep their parameters fixed. Mutable providers should
+    expose an updated identifier through a custom evaluator instead.
+    """
+
+    value: Callable
+    d_dlnm: Callable
+    d_dz: Callable
+    identifier: str
+
+    def __post_init__(self) -> None:
+        """Validate the three coherent variance functions.
+
+        Raises
+        ------
+        ValueError
+            If a callable or physical identity is missing.
+        """
+        if not all(callable(f) for f in (self.value, self.d_dlnm, self.d_dz)):
+            raise ValueError("Value and both partial derivatives must be callable.")
+        if not isinstance(self.identifier, str) or not self.identifier.strip():
+            raise ValueError("An explicit variance prescription identity is required.")
+
+    def evaluate(
+        self, model: MassVariance, mass: Any, z: Any, *, wrt: str | None = None
+    ) -> np.ndarray:
+        """Evaluate the externally supplied variance or partial derivative.
+
+        Parameters
+        ----------
+        model : MassVariance
+            Owning physical function, retained for the evaluator protocol.
+        mass, z : array_like
+            Mass in Msun and dimensionless redshift.
+        wrt : {None, 'mass', 'ln_mass', 'redshift'}
+            Requested partial derivative, or the value.
+
+        Returns
+        -------
+        numpy.ndarray
+            Broadcast value or derivative in the declared coordinate units.
+        """
+        if wrt is None:
+            return self.value(mass, z)
+        if wrt == "redshift":
+            return self.d_dz(mass, z)
+        derivative = self.d_dlnm(mass, z)
+        return derivative / mass if wrt == "mass" else derivative
+
+
+@dataclass(frozen=True, slots=True)
+class MassVariance:
+    r"""Represent :math:`S(M,z)=\sigma^2(M,z)` and its partial derivatives.
+
+    Parameters
+    ----------
+    power : PowerSpectrum, optional
+        Linear density spectrum in Mpc^3 at comoving k in Mpc^-1.
+    window : callable, optional
+        Fourier smoothing window with a physical ``identifier``.
+    mass_radius : MeanDensityMassRadius, optional
+        Reference mass-to-radius convention.
+    evaluator : object
+        Numerical representation implementing ``evaluate(model,mass,z,wrt)``
+        and ``identifier``. Quadrature requires all three physical inputs;
+        a CallableVarianceEvaluator can describe a self-contained analytic law.
+    domain : MassRedshiftDomain, optional
+        Accepted interpolation domain of a compiled object.
+    accuracy_report : AccuracyReport, optional
+        Empirical interpolation check relative to the source evaluator.
+    cosmology_identifier : str, optional
+        Full background context from Cosmology.mass_variance, used to detect
+        mixing a variance with a host evaluated in a different cosmology.
+
+    Notes
+    -----
+    ``__call__`` returns S, ``rms`` returns sqrt(S), and all derivatives
+    differentiate S. ``compile`` returns a separate bounded interpolant;
+    the source object remains usable for direct computation.
+    """
+
+    power: PowerSpectrum | None = None
+    window: Any = None
+    mass_radius: MeanDensityMassRadius | None = None
+    evaluator: Any = None
+    domain: MassRedshiftDomain | None = None
+    accuracy_report: AccuracyReport | None = None
+    cosmology_identifier: str | None = None
+
+    def __post_init__(self) -> None:
+        """Require a complete physical definition for each evaluator.
+
+        Raises
+        ------
+        ValueError
+            If quadrature inputs or the evaluator identity are missing.
+        """
+        if not callable(getattr(self.evaluator, "evaluate", None)) or not isinstance(
+            getattr(self.evaluator, "identifier", None), str
+        ):
+            raise ValueError("An identified variance evaluator is required.")
+        if isinstance(self.evaluator, QuadratureVarianceEvaluator):
+            if not isinstance(self.power, PowerSpectrum) or not self.power.linear:
+                raise ValueError("Variance quadrature requires a linear PowerSpectrum.")
+            if not callable(self.window) or not isinstance(
+                getattr(self.window, "identifier", None), str
+            ):
+                raise ValueError("An identified Fourier window is required.")
+            if not isinstance(self.mass_radius, MeanDensityMassRadius):
+                raise TypeError("Quadrature requires a MeanDensityMassRadius assignment.")
+        if self.cosmology_identifier is not None and (
+            not isinstance(self.cosmology_identifier, str) or not self.cosmology_identifier.strip()
+        ):
+            raise ValueError("cosmology_identifier must be a nonempty string or None.")
+
+    @property
+    def identifier(self) -> str:
+        """Identify the physical variance and numerical representation.
+
+        Returns
+        -------
+        str
+            Full dependency identity used by subsequent EPS calculations.
+        """
+        return (
+            f"mass-variance:v1;power={dependency_key(self.power) if self.power is not None else None};"
+            f"window={dependency_key(self.window) if self.window is not None else None};"
+            f"mass-radius={dependency_key(self.mass_radius) if self.mass_radius is not None else None};"
+            f"evaluator={dependency_key(self.evaluator)};cosmology={self.cosmology_identifier}"
+        )
+
+    def __call__(self, mass: Any, z: Any = 0.0) -> np.ndarray:
+        """Evaluate dimensionless linear variance S(M,z).
+
+        Parameters
+        ----------
+        mass, z : array_like
+            Positive Lagrangian mass in Msun and nonnegative redshift.
+
+        Returns
+        -------
+        numpy.ndarray
+            Nonnegative S with the broadcast coordinate shape.
+        """
+        mass, redshift = self._coordinates(mass, z)
+        return aligned(
+            self.evaluator.evaluate(self, mass, redshift),
+            mass.shape,
+            "Mass variance",
+            nonnegative=True,
+            scalar_ok=True,
+        )
+
+    def _coordinates(self, mass: Any, z: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Check the physical and compiled domains before evaluation.
+
+        Parameters
+        ----------
+        mass, z : array_like
+            Mass in Msun and nonnegative redshift.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Broadcast coordinates within the allowed physical domain.
+        """
+        mass, redshift = coordinates(mass, z)
+        if np.any(redshift < 0):
+            raise ValueError("Mass variance uses nonnegative redshifts.")
+        if self.domain is not None:
+            self.domain.validate(mass, redshift)
+        return mass, redshift
+
+    def rms(self, mass: Any, z: Any = 0.0) -> np.ndarray:
+        """Evaluate the rms density fluctuation sqrt(S).
+
+        Parameters
+        ----------
+        mass, z : array_like
+            Lagrangian mass in Msun and redshift.
+
+        Returns
+        -------
+        numpy.ndarray
+            Dimensionless sigma with the broadcast shape.
+        """
+        return np.sqrt(self(mass, z))
+
+    def derivative(self, mass: Any, z: Any = 0.0, *, wrt: str = "ln_mass") -> np.ndarray:
+        """Evaluate a partial derivative of S with a named coordinate.
+
+        Parameters
+        ----------
+        mass, z : array_like
+            Positive Lagrangian mass in Msun and nonnegative redshift.
+        wrt : {'mass', 'ln_mass', 'redshift'}
+            Differentiate at fixed other coordinate. ``ln_mass`` denotes
+            natural logarithm, so dS/dlnM = M dS/dM.
+
+        Returns
+        -------
+        numpy.ndarray
+            dS/dM in Msun^-1, or dimensionless dS/dlnM or dS/dz.
+
+        Raises
+        ------
+        ValueError
+            If a coordinate name or requested domain is unsupported.
+        """
+        if wrt not in ("mass", "ln_mass", "redshift"):
+            raise ValueError("wrt must be 'mass', 'ln_mass', or 'redshift'.")
+        mass, redshift = self._coordinates(mass, z)
+        return aligned(
+            self.evaluator.evaluate(self, mass, redshift, wrt=wrt),
+            mass.shape,
+            "Mass variance derivative",
+            scalar_ok=True,
+        )
+
+    def compile(
+        self,
+        *,
+        domain: MassRedshiftDomain,
+        accuracy: AccuracyTarget | None = None,
+        max_refinements: int = 3,
+    ) -> MassVariance:
+        """Precompute a bounded interpolation of S and its derivatives.
+
+        Parameters
+        ----------
+        domain : MassRedshiftDomain
+            Mass/redshift range and initial tensor-grid resolution.
+        accuracy : AccuracyTarget, optional
+            Mixed absolute/relative targets for values and derivatives.
+        max_refinements : int
+            Maximum global grid doublings after the initial grid.
+
+        Returns
+        -------
+        MassVariance
+            New object with the same evaluation API and a numerical report.
+
+        Raises
+        ------
+        ValueError
+            If empirical value or derivative targets remain unmet.
+
+        Notes
+        -----
+        Cubic interpolation uses ln(M) and z; ln(S) is interpolated when all
+        grid values are positive. Derivatives are obtained from that same
+        interpolant. Independent cell-interior checks include S, dS/dlnM and
+        dS/dz. At a singleton redshift only mass interpolation is available;
+        redshift derivatives use the source evaluator explicitly. This is a
+        finite numerical check, not a rigorous bound over the full domain.
+        """
+        if not isinstance(domain, MassRedshiftDomain):
+            raise TypeError("domain must be a MassRedshiftDomain.")
+        if (
+            isinstance(max_refinements, bool)
+            or not isinstance(max_refinements, int)
+            or max_refinements < 0
+        ):
+            raise ValueError("max_refinements must be a nonnegative integer.")
+        accuracy = AccuracyTarget() if accuracy is None else accuracy
+        if not isinstance(accuracy, AccuracyTarget):
+            raise TypeError("accuracy must be an AccuracyTarget.")
+        source_identifier = self.identifier
+        current = domain
+        for refinement in range(max_refinements + 1):
+            mass = current.mass_nodes
+            redshift = current.redshift_nodes
+            values = self(mass[:, None], redshift[None, :])
+            if self.identifier != source_identifier:
+                raise ValueError("Mass variance source changed during compilation.")
+            evaluator = _SplineVarianceEvaluator(self, current, values)
+            compiled = replace(self, evaluator=evaluator, domain=current, accuracy_report=None)
+            # Two interior offsets per cell test curvature beyond grid nodes.
+            lm = np.log(mass)
+            check_lm = np.concatenate(
+                (lm, (2.0 * lm[:-1] + lm[1:]) / 3.0, (lm[:-1] + 2.0 * lm[1:]) / 3.0)
+            )
+            if len(redshift) > 1:
+                check_z = np.concatenate(
+                    (
+                        redshift,
+                        (2.0 * redshift[:-1] + redshift[1:]) / 3.0,
+                        (redshift[:-1] + 2.0 * redshift[1:]) / 3.0,
+                    )
+                )
+            else:
+                check_z = redshift
+            cm, cz = np.broadcast_arrays(np.exp(check_lm)[:, None], check_z[None, :])
+            # exp(log(endpoint)) can move one ulp outside the closed domain.
+            cm = np.clip(cm, current.mass_min, current.mass_max)
+            value_error = float(np.max(accuracy.scaled_error(compiled(cm, cz), self(cm, cz))))
+            derivative_error = float(
+                np.max(
+                    accuracy.scaled_error(
+                        compiled.derivative(cm, cz, wrt="ln_mass"),
+                        self.derivative(cm, cz, wrt="ln_mass"),
+                        derivative=True,
+                    )
+                )
+            )
+            if len(redshift) > 1:
+                derivative_error = max(
+                    derivative_error,
+                    float(
+                        np.max(
+                            accuracy.scaled_error(
+                                compiled.derivative(cm, cz, wrt="redshift"),
+                                self.derivative(cm, cz, wrt="redshift"),
+                                derivative=True,
+                            )
+                        )
+                    ),
+                )
+            report = AccuracyReport(
+                target=accuracy,
+                max_scaled_error=value_error,
+                derivative_max_scaled_error=derivative_error,
+                sample_count=cm.size,
+                method="cubic interpolation versus source at grid and cell thirds; finite check",
+            )
+            if self.identifier != source_identifier:
+                raise ValueError("Mass variance source changed during compilation.")
+            if report.passed:
+                return replace(compiled, accuracy_report=report)
+            if refinement < max_refinements:
+                current = replace(
+                    current,
+                    n_mass=2 * current.n_mass - 1,
+                    n_redshift=1 if current.z_min == current.z_max else 2 * current.n_redshift - 1,
+                )
+        raise ValueError(
+            "MassVariance.compile did not meet the empirical interpolation targets: "
+            f"value scaled error={value_error:.3g}, derivative={derivative_error:.3g}. "
+            "Increase grid resolution/refinements or inspect source smoothness."
+        )
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class _SplineVarianceEvaluator:
+    """Store a bounded, source-identified interpolation of one mass variance.
+
+    Parameters
+    ----------
+    source : MassVariance
+        Direct evaluator against which the table is checked.
+    domain : MassRedshiftDomain
+        Closed physical domain of the tensor table.
+    values : numpy.ndarray
+        Nonnegative S with shape (n_mass, n_redshift).
+
+    Notes
+    -----
+    Source identities are checked on use so changed model parameters cannot
+    silently reuse the table. Custom callbacks must honor their identity
+    contract because arbitrary Python closure mutations are not introspected.
+    """
+
+    source: MassVariance
+    source_identifier: str
+    domain: MassRedshiftDomain
+    spline: Any
+    logarithmic: bool
+
+    def __init__(
+        self, source: MassVariance, domain: MassRedshiftDomain, values: np.ndarray
+    ) -> None:
+        """Build an interpolation in log mass and optionally redshift.
+
+        Parameters
+        ----------
+        source : MassVariance
+            Identified direct numerical reference.
+        domain : MassRedshiftDomain
+            Closed mass/redshift interpolation range.
+        values : numpy.ndarray
+            S values on the domain tensor grid.
+        """
+        logarithmic = bool(np.all(values > 0))
+        tabulated = np.log(values) if logarithmic else values
+        lm, redshift = np.log(domain.mass_nodes), domain.redshift_nodes
+        if len(redshift) == 1:
+            spline = CubicSpline(lm, tabulated[:, 0], extrapolate=False)
+        else:
+            spline = RectBivariateSpline(
+                lm, redshift, tabulated, kx=min(3, len(lm) - 1), ky=min(3, len(redshift) - 1), s=0
+            )
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "source_identifier", source.identifier)
+        object.__setattr__(self, "domain", domain)
+        object.__setattr__(self, "spline", spline)
+        object.__setattr__(self, "logarithmic", logarithmic)
+
+    @property
+    def identifier(self) -> str:
+        """Identify the source physics and finite interpolation grid.
+
+        Returns
+        -------
+        str
+            Numerical table identity, including the source evaluator.
+        """
+        return f"spline:{self.domain.identifier};logS={self.logarithmic};source={self.source_identifier}"
+
+    def evaluate(
+        self, model: MassVariance, mass: Any, z: Any, *, wrt: str | None = None
+    ) -> np.ndarray:
+        """Evaluate the same interpolant for the value and its derivatives.
+
+        Parameters
+        ----------
+        model : MassVariance
+            Owning compiled variance object.
+        mass, z : array_like
+            Mass in Msun and nonnegative redshift within the table domain.
+        wrt : {None, 'mass', 'ln_mass', 'redshift'}
+            Requested partial derivative coordinate.
+
+        Returns
+        -------
+        numpy.ndarray
+            Interpolated value or derivative in the requested units.
+
+        Raises
+        ------
+        ValueError
+            If the underlying source identity has changed.
+        """
+        if self.source.identifier != self.source_identifier:
+            raise ValueError("Mass variance source changed; compile a new table.")
+        lm = np.log(mass)
+        singleton = self.domain.z_min == self.domain.z_max
+        if singleton and wrt == "redshift":
+            return self.source.derivative(mass, z, wrt=wrt)
+        raw = np.asarray(self.spline(lm) if singleton else self.spline.ev(lm, z)).reshape(
+            mass.shape
+        )
+        value = np.exp(raw) if self.logarithmic else raw
+        if wrt is None:
+            return value
+        if singleton:
+            derivative = self.spline(lm, 1)
+        else:
+            derivative = self.spline.ev(lm, z, dx=int(wrt != "redshift"), dy=int(wrt == "redshift"))
+        derivative = np.asarray(derivative).reshape(mass.shape)
+        if self.logarithmic:
+            derivative = value * derivative
+        return derivative / mass if wrt == "mass" else derivative
