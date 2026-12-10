@@ -1,10 +1,10 @@
 # Merger trees: generation and Uchuu/Shin-Uchuu input
 
-ITAMAE separates a **realization of halo ancestry** from an **expected-count
-accretion measure**. A `MergerTree` contains resolved halo records connected
+ITAMAE separates a **realization of halo ancestry** from an **incoming number
+measure**. A `MergerTree` contains resolved halo records connected
 through time. `SubhaloAccretionHistory` contains weighted incoming subhalo
 events for a population calculation. A physical infall prescription connects
-these descriptions; temporal progenitors alone do not specify infall events.
+these descriptions. The conversion API below makes that prescription explicit.
 
 This implementation builds on the object API in PR #32. The selected owner
 baseline is `gomeshun/itamae` commit
@@ -70,6 +70,147 @@ produces a `vir` history. An evolution model requiring `200c` should receive
 a tree read from the actual `M200c` column, or masses transformed using an
 explicit structural model. A change of unit alone leaves the overdensity
 definition unchanged.
+
+## Convert between trees and accretion histories
+
+### Tree to accretion events
+
+Use `subhalo_accretion_history` on the containing forest when following
+simulation host membership, or on an EPS tree when using branch mergers:
+
+```python
+history = forest.subhalo_accretion_history(
+    root_id,
+    definition="first_infall",
+    selection="main_progenitor",
+    cosmology_identifier=cosmology.identifier,
+)
+
+history = tree.subhalo_accretion_history(
+    definition="branch_merger",
+    selection="main_progenitor",
+    event_epoch="progenitor",
+)
+```
+
+The returned `SubhaloAccretionHistory` contains **one unit-weight node per
+resolved event**, its host's `HostMassHistory`, and source IDs and conversion
+choices in metadata. These weights represent a realized event list. They can
+be consumed by `SubhaloEvolutionModel.evolve` under the same mass definition
+and cosmology contracts as an expected-count source.
+
+| Definition | Event criterion | Mass and time convention |
+| --- | --- | --- |
+| `first_infall` | A tracked satellite first enters direct `host_id` membership of the selected host main branch | Satellite mass and redshift at the first inside snapshot |
+| `branch_merger` | A non-main progenitor links into a node on the selected main branch | Progenitor mass and, by default, its redshift; `event_epoch="descendant"` explicitly selects the later descendant epoch |
+
+`first_infall` preserves surviving satellites whose terminal roots belong to
+other trees in the forest. Re-entry after an earlier membership period is
+counted once along the selected main-progenitor continuation. A branch first
+observed inside has an unresolved entry time; by default its entry is excluded
+and reported as left-censored. `include_left_censored=True` explicitly uses
+the first observed inside record as a proxy. The default also excludes
+phantom/interpolated candidate events; `include_phantoms=True` keeps them.
+These policies and omitted candidates accompany the returned history.
+
+Membership is direct. Sub-subhalos can be studied by selecting their own host;
+an outer host's direct infall list counts an incoming group at its own level.
+The classification uses the supplied forest and its resolved snapshot coverage.
+Temporal mergers and direct membership transitions therefore have different
+event lists, even for the same final halo.
+
+`branch_merger` connects the existing EPS tree generator to population
+evolution. It is an explicit mapping from branch coalescence to an incoming
+source. A satellite's physical infall and its later coalescence can occur at
+different epochs. For `event_epoch="descendant"`, mass still comes from the
+earlier progenitor, and the metadata records that choice.
+
+Concentration is optional: `concentration_column` selects an explicitly
+identified dimensionless source column. The converter also supports leaving
+it to the downstream evolution model, avoiding an automatic association
+between a virial radius and a different selected mass definition.
+
+### Accretion history to a minimal assembly tree
+
+A history contains the number measure
+
+\[
+  \mu_{\rm acc}=\sum_i w_i\,\delta_{(m_i,z_i)}
+\]
+
+and a host mass trajectory. Its direct inputs specify incoming events; the
+pre-infall ancestry of each satellite and its later orbital/survival history
+are additional physical information. The reverse API therefore generates a
+new tree under an explicit construction model:
+
+```python
+from itamae import AccretionTreeGenerator
+
+# For an observed event list, preserve its specified integer multiplicities.
+generator = AccretionTreeGenerator(sampling="counts", mass_budget="strict")
+assembly_tree = generator.generate(history)
+
+# For a model of expected counts, explicitly choose independent Poisson draws.
+generator = AccretionTreeGenerator(sampling="poisson", mass_budget="strict")
+assembly_tree = generator.generate(expected_history, rng=2026)
+```
+
+This model retains the host trajectory on the union of the original host
+epochs and realized event epochs. Each realized accretion event becomes a leaf
+at its input mass and redshift, linked to the next later host node. The host
+continuation is marked as `main_progenitor`; use that selection when extracting
+the original main trajectory and event measure. Leaves mark unspecified
+pre-infall ancestry. This defines a **minimal mass-assembly tree**, with
+coalescence at the next later host epoch, rather than generating satellite
+survival trajectories. Constructing the latter requires separate temporal
+branches and host membership in a forest, together with an evolution model.
+
+The `sampling` argument is required. `counts` requires exactly integral weights
+and preserves their multiplicities. `poisson` adds the explicit assumption
+that counts at the supplied nodes are independent Poisson variates; it records
+the initial RNG state. No weights are rounded, rescaled, or repeatedly sampled
+until a desired mass budget happens to occur.
+
+At each host interval the model records
+
+\[
+  \Delta M_{\rm untracked}
+  = M_{\rm descendant}-M_{\rm main}-\sum_i m_i.
+\]
+
+`mass_budget="strict"` requires a nonnegative residual up to a documented
+floating-point tolerance. `mass_budget="record_exchange"` explicitly retains
+a signed residual for inputs that require net untracked mass exchange. The
+sign and magnitude remain visible; source masses and weights are preserved.
+An event at the host's final epoch needs a later coalescence or a surviving
+satellite model, so this construction requires positive-weight events at
+redshifts strictly above the host's terminal redshift.
+
+With integral input counts, extracting `branch_merger` events at the
+`progenitor` epoch recovers their mass/redshift/concentration measure from the
+constructed tree, to floating-point redshift conversion precision. Use
+`selection="main_progenitor"` and, when supplied,
+`concentration_column="source_concentration"`:
+
+```python
+recovered = assembly_tree.subhalo_accretion_history(
+    definition="branch_merger",
+    selection="main_progenitor",
+    event_epoch="progenitor",
+    concentration_column="source_concentration",  # when history supplied it
+)
+```
+
+Repeated counts expand into unit-weight rows of the same number measure.
+General original topology is additional information: the
+same event list can belong to several different pre-infall genealogies. Exact
+recovery of an imported forest therefore uses the original stored forest and
+its event correspondence, while this generator produces the stated minimal
+realization.
+
+The [executable conversion workflow](../scripts/tree_accretion_workflow.py)
+demonstrates two observed infalls, their minimal assembly reconstruction, and
+population evolution under an analytically solvable mass-loss equation.
 
 ## Confirmed publisher formats
 

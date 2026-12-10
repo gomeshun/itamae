@@ -30,6 +30,7 @@ from .evolution import (
 from .population import SubhaloPopulation
 from .power import PowerSpectrum, SharpKWindow, SphericalTopHatWindow, TabulatedPowerSpectrum
 from .trees import (
+    AccretionTreeGenerator,
     BinarySplitSolver,
     ConsistentTreesReader,
     EPSMergerTreeGenerator,
@@ -45,6 +46,7 @@ from .variance import (
 )
 
 __all__ = [
+    "AccretionTreeGenerator",
     "AccuracyReport",
     "AccuracyTarget",
     "BackendConfig",

@@ -17,14 +17,20 @@ physical prescriptions.
 The existing tests remain in place. Historical reference and validation
 archives retain their recorded hashes and content.
 
-The validated executable/test/environment content fingerprint is SHA-256
+### Original tree implementation
+
+The following original validation record applies to commit
+`a03a3b55f09d20f6d7bacdafc5c9775e04e00c88`. The later accretion-conversion
+extension has its own results and fingerprint at the end of this document.
+
+The original validated executable/test/environment content fingerprint is SHA-256
 `4743b8b0700b1c9a1e4f70eb46d577a770cf442caea0bc0eef6f8018925e31e0`.
 It covers 109 tracked files: all Python files under `src/` and `tests/`, plus
 `scripts/merger_tree_workflow.py`, `pyproject.toml`, `uv.lock` and
 `.github/workflows/test.yml`. Paths are sorted lexically; the hash input for
 each file is UTF-8 path, a NUL byte, file bytes, and a NUL byte. Documentation
 is excluded so later prose-only edits do not change the recorded executable
-identity. The PR head identifies the corresponding complete repository tree.
+identity. The commit above identifies the corresponding complete repository tree.
 
 ## Reproducible local checks
 
@@ -226,3 +232,103 @@ produce a nonconservative sum across snapshots. Resolution-limited leaves and
 phantom records retain their source meaning. Small-scale prompt-cusp formation,
 tidal survival and hierarchical annihilation luminosities are subsequent model
 inputs, distinct from catalogue compatibility and graph traversal.
+
+## Accretion-conversion extension
+
+The extension following `a03a3b55f09d20f6d7bacdafc5c9775e04e00c88` adds
+`MergerForest.subhalo_accretion_history` (also available on `MergerTree`) and
+`AccretionTreeGenerator`. It connects resolved events with the existing
+population API and constructs an explicitly minimal assembly realization
+from supplied incoming counts.
+
+Its executable/test/environment fingerprint is SHA-256
+`2cf75a2d8b015292207549710092b1ea4d6eda119a8067d893ddc69d504b95b7`.
+The same path/NUL/content/NUL hashing procedure now covers **115 tracked
+files**: all Python files under `src/` and `tests/`, both
+`scripts/merger_tree_workflow.py` and `scripts/tree_accretion_workflow.py`,
+`pyproject.toml`, `uv.lock`, and `.github/workflows/test.yml`. Documentation
+remains outside the fingerprint; the original record above remains intact.
+
+In the same locked environment, **488 tests passed**, including **29 added
+conversion tests** (97 added tests relative to the PR #32 base). Ruff lint,
+format checks (117 files), and mypy (65 source files) passed. Wheel and source
+distribution builds passed; the new public workflow also ran from a wheel
+installed into the separate NumPy/SciPy-only environment described above.
+Existing tests and historical reference archives were retained.
+
+### Conversion contracts exercised
+
+| Tests | Independent question and reference |
+| --- | --- |
+| `test_tree_accretion.py` | Hand-specified host and satellite lineages distinguish observed direct entry from later coalescence, preserve surviving separate trees, suppress reentry, and record censored/phantom exclusions; exact IDs, mass/cosmology, concentration, source-time brackets and coverage are checked |
+| `test_accretion_tree_generation.py` | Integer multiplicities reproduce the incoming measure; explicitly seeded Poisson counts reproduce one independent draw; original host interpolation, count/epoch budgets, signed residuals, unchanged inputs and scale-factor precision are checked |
+| `test_tree_accretion_workflow.py` | Installed public API connects a known two-event forest to minimal assembly reconstruction, analytic stripping, and integrated population observables |
+
+`scripts/tree_accretion_workflow.py` specifies a host at z=[0,1,2,3] and two
+surviving satellites with first direct entries (M200c,z,c)=(1e9 Msun,1,8)
+and (2e9 Msun,2,12). The source has three terminal trees. Its minimal assembly
+realization has one terminal tree and six nodes: four host nodes plus two
+incoming leaves. Extraction from that realization recovers both event masses,
+epochs, concentrations and counts exactly for these chosen coordinates.
+
+The chosen mass-loss law is dln(m)/dz=0.2, giving the independent reference
+m=m_acc*exp(-0.2*z_acc). The maximum relative mass difference was
+`2.220446049250313e-16`; the incoming count, recovered count, evolved count,
+integrated mass function and joint Vmax/Rmax histogram all equaled **2.0**.
+This verifies a controlled composition of the APIs and an analytic solution.
+The topology change is intentional and makes the extra assembly assumption
+visible; this example establishes no calibrated satellite-survival model.
+
+Repeat the composed workflow using:
+
+```bash
+uv run pytest -q
+uv run python scripts/tree_accretion_workflow.py
+```
+
+### Event extraction from the actual Uchuu forest
+
+The authentic 85-node forest above was checked against manually inspected
+source host and descendant records. With `selection="main_progenitor"`:
+
+| Selected host | Convention | Extracted event node IDs |
+| --- | --- | --- |
+| Root `90050716` | `first_infall` | `65927545` |
+| Root `90050716` | `branch_merger` | `65927545`, `22718887` |
+| Interior secondary host `65927545` | `first_infall` | `49756213` |
+| Interior secondary host `65927545` | `first_infall`, including left-censored membership | `49756213`, `44539050` |
+
+The first root's observed entry has Mvir=`35237673457.336876 Msun` and
+z=`0.6281341582546403`. Its source track is distinct at a=`0.58752`, inside
+the host at a=`0.61420`, and coalesces into the host branch at a=`0.64189`.
+The additional branch-merger event is still distinct at its last recorded
+satellite epoch, demonstrating the different event conventions.
+
+For the selected secondary host, node `44539050` first appears already
+inside and later escapes into the other terminal tree. Default extraction
+records its exclusion as left-censored; the explicit inclusion option keeps
+the observed proxy and its censorship flag. The bounded sample contains no
+phantom column, so the result records `phantom_status="unavailable"`.
+These are snapshot-membership checks; geometric virial-radius crossings
+would require an additional spatial convention.
+
+Reverse conversion of the first root's one-event history with `sampling="counts"`
+and `mass_budget="record_exchange"` produces **39 nodes** (38 host nodes and
+one leaf). Extracting `branch_merger` events using the designated main branch
+recovers the same event mass, redshift and unit weight. The redshift check
+allows `1e-15` absolute roundoff from z/a conversion; the observed difference
+was zero. The original host masses remain supplied data.
+
+Strict mode rejects the measured host mass decrease over
+z=`0.2480966526047776` to `0.3046825055122837`, reporting a signed untracked
+change of `-2893416002.361969 Msun`. The explicit exchange mode retains that
+residual, supporting catalogues with stripping or evolving mass definitions.
+Neither mode silently changes source counts, discards excess events or
+resamples an ensemble until a positive budget occurs.
+
+The complete original genealogy remains the source for pre-infall ancestry,
+post-infall survival and hierarchical substructure. The conversion preserves
+the selected event measure, and the reverse generator states the additional
+minimal assembly model. Independent Poisson draws from expected counts
+explicitly supply a count model; correlated merger ensembles require a
+separately specified joint model.

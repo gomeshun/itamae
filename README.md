@@ -21,10 +21,11 @@ guide API changes. The distribution is **`sashimi-itamae`** and the import is
 | `MassVariance` | `S(M, z) = sigma(M, z)**2` and derivatives of this same function |
 | `ExtendedPressSchechter` | Conditional progenitor statistics and an explicit model of infall |
 | `EPSMergerTreeGenerator` | Seeded binary EPS realizations with explicit mass resolution and unresolved budgets |
+| `AccretionTreeGenerator` | Minimal assembly realizations of a supplied accretion history, with explicit count sampling |
 | `MergerTree` / `MergerForest` | Resolved halo ancestry and separate host/subhalo membership |
 | `ConsistentTreesReader` / `UchuuHDF5Reader` | Shin-Uchuu ASCII and Uchuu HDF5 input with canonical units |
 | `HostMassHistory` | A fixed host's mass evolution |
-| `SubhaloAccretionHistory` | Incoming subhalo expected counts, separate from the host trajectory |
+| `SubhaloAccretionHistory` | Incoming expected counts or resolved event counts, with an associated host trajectory |
 | `SubhaloEvolutionModel` | Fixed physical prescriptions and solver, applied to different sources |
 | `SubhaloPopulation` | A snapshot number measure with mass functions and joint histograms |
 
@@ -55,6 +56,7 @@ uv run mypy src/itamae --ignore-missing-imports
 uv run pytest
 uv run python scripts/model_workflow.py
 uv run python scripts/merger_tree_workflow.py
+uv run python scripts/tree_accretion_workflow.py
 ```
 
 ## Reuse one evolution model
@@ -152,7 +154,8 @@ must be squared by its provider.
 ## Merger trees
 
 The [merger-tree guide](docs/merger-trees.md) covers stochastic generation,
-Uchuu/Shin-Uchuu input, scientific conventions and native storage.
+Uchuu/Shin-Uchuu input, conversion to and from accretion histories, scientific
+conventions and native storage.
 
 ```python
 from itamae import ConsistentTreesReader, EPSMergerTreeGenerator, UchuuHDF5Reader
@@ -178,6 +181,34 @@ mass to Msun and comoving source radii to physical Mpc. Original `mmp` flags
 and mass-based main-branch choices remain distinct. Resolved ancestry supports
 future hierarchical boost and prompt-cusp models, with those physical
 prescriptions supplied separately.
+
+For a forest containing the host and its satellite tracks:
+
+```python
+from itamae import AccretionTreeGenerator
+
+history = forest.subhalo_accretion_history(
+    root_id, definition="first_infall", selection="main_progenitor",
+    cosmology_identifier=cosmology.identifier,
+)
+# Keep measured net mass changes, including stripping/finder-boundary changes.
+assembly = AccretionTreeGenerator(
+    sampling="counts", mass_budget="record_exchange",
+).generate(history)
+recovered = assembly.subhalo_accretion_history(
+    definition="branch_merger", selection="main_progenitor",
+)
+```
+
+First-infall extraction follows direct host membership and retains one count
+per observed entry. Reverse generation builds the host main branch and one
+incoming leaf per realized event, preserving their masses and epochs. This
+minimal assembly prescription supplies the missing topology explicitly.
+Choose `sampling="poisson"` with an RNG for expected-count histories, or
+`sampling="counts"` for exact integral counts. The guide explains membership
+censoring, signed mass budgets, and the requirement for a later host epoch
+after each incoming event. A [controlled executable example](scripts/tree_accretion_workflow.py)
+also connects the extracted history to population evolution and histograms.
 
 ## Precomputation contracts
 
@@ -208,6 +239,7 @@ and solver implementations. Existing numerical primitives, including the
 - [Merger trees and Uchuu/Shin-Uchuu formats](docs/merger-trees.md)
 - [Merger-tree validation](docs/merger-tree-validation.md)
 - [Merger-tree workflow](scripts/merger_tree_workflow.py)
+- [Tree/accretion/evolution workflow](scripts/tree_accretion_workflow.py)
 - [Cosmology/profile/orbit notebook](notebooks/usage_walkthrough.ipynb)
 - [Canonical units](docs/canonical-units.md)
 - [Sharp-k integration](docs/sharp-k-integration.md)

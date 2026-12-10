@@ -12,7 +12,7 @@ from typing import Any, Self, cast
 
 import numpy as np
 
-from itamae.accretion import HostMassHistory
+from itamae.accretion import HostMassHistory, SubhaloAccretionHistory
 
 
 def _immutable_column(value: Any, name: str) -> np.ndarray:
@@ -639,6 +639,71 @@ class MergerForest:
             self.columns["mass"][rows],
             cosmology_identifier=identity,
             mass_definition=self.mass_definition,
+        )
+
+    def subhalo_accretion_history(
+        self,
+        root_id: int | None = None,
+        *,
+        definition: str,
+        selection: str = "most_massive",
+        cosmology_identifier: str | None = None,
+        concentration_column: str | None = None,
+        event_epoch: str | None = None,
+        include_phantoms: bool = False,
+        include_left_censored: bool = False,
+    ) -> SubhaloAccretionHistory:
+        """Extract incoming events under an explicit membership or merger convention.
+
+        Parameters
+        ----------
+        root_id : int or None, optional
+            Host starting halo, inferred only for a single terminal root.
+        definition : {"first_infall", "branch_merger"}
+            First observed direct-host membership, or non-main progenitors
+            joining the host branch interpreted as an accretion approximation.
+        selection : {"most_massive", "main_progenitor"}, optional
+            Main-branch convention for the host and tracked satellite lineages.
+        cosmology_identifier : str or None, optional
+            Context to provide when unknown, or to check against the source.
+        concentration_column : str or None, optional
+            Dimensionless positive concentration at each selected mass record.
+        event_epoch : str or None, optional
+            first_inside for first_infall; progenitor (default) or descendant
+            for branch_merger. Branch-merger masses always use the progenitor.
+        include_phantoms : bool, optional
+            Include events touching declared phantom records. Default excludes
+            those events, retaining the chosen host's full mass history.
+        include_left_censored : bool, optional
+            Include first recorded direct memberships without an observed
+            earlier outside state. Default excludes them and later reentries.
+
+        Returns
+        -------
+        SubhaloAccretionHistory
+            Realized counting measure with unit weights and the host's mass
+            definition and cosmology. Metadata records event IDs and exclusions.
+
+        Notes
+        -----
+        Use a complete forest to include satellites with separate terminal
+        trees. first_infall uses immediate host membership, which differs from
+        geometric virial-radius crossing or membership in an ultimate host.
+        The projection retains event statistics while full lineage stays in
+        this graph. See extract_subhalo_accretion_history for policy details.
+        """
+        from itamae.trees.accretion import extract_subhalo_accretion_history
+
+        return extract_subhalo_accretion_history(
+            self,
+            root_id,
+            definition=definition,
+            selection=selection,
+            cosmology_identifier=cosmology_identifier,
+            concentration_column=concentration_column,
+            event_epoch=event_epoch,
+            include_phantoms=include_phantoms,
+            include_left_censored=include_left_censored,
         )
 
     def to_npz(self, path: str | PathLike[str]) -> None:
