@@ -538,11 +538,13 @@ class MassVariance:
 
         Notes
         -----
-        Cubic interpolation uses ln(M) and z. Strictly positive grids
+        Interpolation uses ln(M) and z. Strictly positive grids
         interpolate ln(S). Grids containing zeros interpolate sqrt(S) and
         square the interpolant, ensuring nonnegative values; derivatives
-        follow the same transformation by the chain rule. Zero plateaus are
-        approximated within the requested error budgets. Independent
+        follow the same transformation by the chain rule. Nonincreasing
+        mass grids use cubic interpolation that preserves this ordering
+        between nodes and redshifts, including flat intervals wherever the
+        interpolated mass differences are zero. Independent
         cell-interior checks include S, dS/dlnM and dS/dz. At a singleton
         redshift only mass interpolation is available; redshift derivatives
         use the source evaluator explicitly. The compiled object retains
@@ -619,7 +621,7 @@ class MassVariance:
                 derivative_max_scaled_error=derivative_error,
                 sample_count=cm.size,
                 method=(
-                    f"cubic {'ln(S)' if evaluator.logarithmic else 'sqrt(S)'} interpolation "
+                    f"{evaluator.scheme} {'ln(S)' if evaluator.logarithmic else 'sqrt(S)'} interpolation "
                     "versus source at grid and cell thirds; finite check"
                 ),
             )
@@ -671,6 +673,140 @@ def _variance_context(model: MassVariance) -> tuple[str | None, ...]:
     )
 
 
+class _MonotoneMassSpline:
+    """Interpolate a decreasing tensor table with coherent cubic derivatives.
+
+    Parameters
+    ----------
+    ln_mass, redshift : numpy.ndarray
+        Increasing node coordinates in ln(M/Msun) and dimensionless z.
+        Redshift may have a single node.
+    values : numpy.ndarray
+        Transformed variance, nonincreasing down each mass column.
+    nonnegative : bool
+        Whether the transformed coordinate is sqrt(S), not signed ln(S).
+
+    Notes
+    -----
+    Write each mass cubic in terms of its right endpoint and three
+    nonnegative differences between consecutive Bernstein controls. Its
+    endpoint differences are h*d/3 for the shared nonnegative knot slope
+    magnitudes d and log-mass interval width h. Interpolate the slopes,
+    remaining middle differences and last mass value in redshift with
+    cubics with limited knot slopes. Reconstruct node values by summing
+    the differences. This
+    preserves mass ordering and the shared mass slopes at every redshift,
+    while keeping both partial derivatives tied to the same surface.
+    """
+
+    def __init__(
+        self, ln_mass: np.ndarray, redshift: np.ndarray, values: np.ndarray, *, nonnegative: bool
+    ) -> None:
+        """Precompute the local control polygons of the transformed table.
+
+        Parameters
+        ----------
+        ln_mass, redshift : numpy.ndarray
+            Log-mass and redshift knots of the closed domain.
+        values : numpy.ndarray
+            Transformed variance at each (mass, redshift) node.
+        nonnegative : bool
+            Enforce a nonnegative base ordinate for the square-root transform.
+        """
+        h3 = np.diff(ln_mass)[:, None] / 3.0
+        drop = -np.diff(values, axis=0)
+        slopes = np.maximum(-CubicSpline(ln_mass, values)(ln_mass, 1), 0.0)
+        used = h3 * (slopes[:-1] + slopes[1:])
+        scale = np.divide(drop, used, out=np.ones_like(drop), where=used > drop)
+        slopes[:-1] *= scale
+        # The second endpoint needs the same bound. At shared knots the
+        # product of both neighboring bounds is at most either bound.
+        slopes[1:] *= scale
+        middle = np.maximum(drop - h3 * slopes[:-1] - h3 * slopes[1:], 0.0)
+
+        profiles = np.concatenate((slopes, middle, values[-1:]), axis=0).T
+        limited = slice(None) if nonnegative else slice(None, -1)
+        if len(redshift) == 1:
+            controls = profiles[:, None, :]
+        else:
+            dz3 = np.diff(redshift)[:, None] / 3.0
+            dz = CubicSpline(redshift, profiles)(redshift, 1)
+            # Bound the shared z slope at each knot so that the adjacent
+            # interior controls stay nonnegative. The base profile in log
+            # coordinates is signed and does not need this restriction.
+            dz[:-1, limited] = np.maximum(dz[:-1, limited], -profiles[:-1, limited] / dz3)
+            dz[1:, limited] = np.minimum(dz[1:, limited], profiles[1:, limited] / dz3)
+            controls = np.stack(
+                (
+                    profiles[:-1],
+                    profiles[:-1] + dz3 * dz[:-1],
+                    profiles[1:] - dz3 * dz[1:],
+                    profiles[1:],
+                ),
+                axis=1,
+            )
+        # These limited profiles have nonnegative Bézier controls; remove
+        # negative roundoff at exact zeros only. The
+        # last profile (base value) is allowed to be negative for ln(S).
+        controls[..., limited] = np.maximum(controls[..., limited], 0.0)
+        n = len(ln_mass)
+        left = controls[..., : n - 1] * h3[:, 0]
+        right = controls[..., 1:n] * h3[:, 0]
+        middle = controls[..., n:-1]
+        drops = left + middle + right
+        suffix = np.cumsum(drops[..., ::-1], axis=-1)[..., ::-1]
+        base = controls[..., -1:] + np.concatenate(
+            (suffix[..., 1:], np.zeros_like(suffix[..., :1])), axis=-1
+        )
+        self.controls = np.stack((base, left, middle, right), axis=-1)
+        self.ln_mass = ln_mass
+        self.redshift = redshift
+
+    def evaluate(self, ln_mass: np.ndarray, z: np.ndarray, *, wrt: str | None = None) -> np.ndarray:
+        """Evaluate the transformed surface or its analytic partial derivative.
+
+        Parameters
+        ----------
+        ln_mass, z : numpy.ndarray
+            Paired coordinates inside the table, with matching shapes.
+        wrt : str or None
+            None for values, 'redshift' for d/dz, or a mass derivative
+            coordinate for d/dln(M). The caller handles d/dM conversion.
+
+        Returns
+        -------
+        numpy.ndarray
+            Value or derivative with the same shape as the coordinates.
+        """
+        x = np.clip(
+            np.searchsorted(self.ln_mass, ln_mass, side="right") - 1, 0, len(self.ln_mass) - 2
+        )
+        h = self.ln_mass[x + 1] - self.ln_mass[x]
+        t = np.clip((ln_mass - self.ln_mass[x]) / h, 0, 1)
+        u = 1 - t
+        if len(self.redshift) == 1:
+            base, left, middle, right = np.moveaxis(self.controls[0, 0, x, :], -1, 0)
+        else:
+            j = np.clip(
+                np.searchsorted(self.redshift, z, side="right") - 1, 0, len(self.redshift) - 2
+            )
+            dz = self.redshift[j + 1] - self.redshift[j]
+            v = np.clip((z - self.redshift[j]) / dz, 0, 1)
+            w = 1 - v
+            c = self.controls[j, :, x, :]
+            if wrt == "redshift":
+                b = np.stack((w**2, 2 * v * w, v**2), axis=-1)
+                c = np.diff(c, axis=-2)
+                q = 3 * np.einsum("...i,...ij->...j", b, c) / dz[..., None]
+            else:
+                b = np.stack((w**3, 3 * v * w**2, 3 * v**2 * w, v**3), axis=-1)
+                q = np.einsum("...i,...ij->...j", b, c)
+            base, left, middle, right = np.moveaxis(q, -1, 0)
+        if wrt is None or wrt == "redshift":
+            return base + u**3 * left + u**2 * (1 + 2 * t) * middle + u * (1 + t + t * t) * right
+        return -3 * (u**2 * left + 2 * t * u * middle + t**2 * right) / h
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class _SplineVarianceEvaluator:
     """Store a bounded, source-identified interpolation of one mass variance.
@@ -691,7 +827,9 @@ class _SplineVarianceEvaluator:
     the actual table, while the source may retain a different validity
     domain. A positive grid interpolates ln(S); a grid containing zeros
     interpolates sqrt(S) and returns its square, with coherent chain-rule
-    derivatives. Custom callbacks must honor their declared identities;
+    derivatives. Samples ordered in mass retain that ordering throughout
+    the table; genuinely nonmonotone input is not forcibly reordered.
+    Custom callbacks must honor their declared identities;
     arbitrary Python closure mutations require an updated provider identity.
     """
 
@@ -702,6 +840,7 @@ class _SplineVarianceEvaluator:
     domain: MassRedshiftDomain
     spline: Any
     logarithmic: bool
+    scheme: str
 
     def __init__(
         self, source: MassVariance, domain: MassRedshiftDomain, values: np.ndarray
@@ -720,7 +859,10 @@ class _SplineVarianceEvaluator:
         logarithmic = bool(np.all(values > 0))
         tabulated = np.log(values) if logarithmic else np.sqrt(values)
         lm, redshift = np.log(domain.mass_nodes), domain.redshift_nodes
-        if len(redshift) == 1:
+        monotone = bool(np.all(np.diff(tabulated, axis=0) <= 0))
+        if monotone:
+            spline = _MonotoneMassSpline(lm, redshift, tabulated, nonnegative=not logarithmic)
+        elif len(redshift) == 1:
             spline = CubicSpline(lm, tabulated[:, 0], extrapolate=False)
         else:
             spline = RectBivariateSpline(
@@ -734,6 +876,7 @@ class _SplineVarianceEvaluator:
         object.__setattr__(self, "domain", domain)
         object.__setattr__(self, "spline", spline)
         object.__setattr__(self, "logarithmic", logarithmic)
+        object.__setattr__(self, "scheme", "monotone-mass cubic" if monotone else "cubic")
 
     @property
     def identifier(self) -> str:
@@ -746,7 +889,7 @@ class _SplineVarianceEvaluator:
         """
         transform = "ln(S)" if self.logarithmic else "sqrt(S)"
         return (
-            f"spline:v2:{self.compiled_context[-1]};transform={transform};"
+            f"spline:v3:{self.compiled_context[-1]};transform={transform};scheme={self.scheme};"
             f"source={self.source_identifier};source-domain={self.source_context[-1]}"
         )
 
@@ -791,13 +934,18 @@ class _SplineVarianceEvaluator:
         singleton = self.domain.z_min == self.domain.z_max
         if singleton and wrt == "redshift":
             return self.source.derivative(mass, z, wrt=wrt)
-        raw = np.asarray(self.spline(lm) if singleton else self.spline.ev(lm, z)).reshape(
-            mass.shape
-        )
+        if isinstance(self.spline, _MonotoneMassSpline):
+            raw = self.spline.evaluate(lm, z)
+        else:
+            raw = np.asarray(self.spline(lm) if singleton else self.spline.ev(lm, z)).reshape(
+                mass.shape
+            )
         value = np.exp(raw) if self.logarithmic else raw**2
         if wrt is None:
             return value
-        if singleton:
+        if isinstance(self.spline, _MonotoneMassSpline):
+            derivative = self.spline.evaluate(lm, z, wrt=wrt)
+        elif singleton:
             derivative = self.spline(lm, 1)
         else:
             derivative = self.spline.ev(lm, z, dx=int(wrt != "redshift"), dy=int(wrt == "redshift"))

@@ -198,6 +198,30 @@ def test_reference_growth_retains_mass_variance_cosmology_guard():
         second.mass_variance(power=power, window=SharpKWindow(), evaluator=evaluator)
 
 
+def test_reference_growth_retains_nonlinear_variance_guard():
+    """Reject a nonlinear reference even after imposing separable growth.
+
+    Notes
+    -----
+    Wrap a deliberately nonlinear-tagged reference in a normalized growth
+    law. The numerical growth factor should still be applied, but its
+    metadata must remain nonlinear and the public linear variance
+    constructor must reject it. This is a physical-input contract check,
+    not validation of nonlinear power or its growth.
+    """
+    cosmology = Cosmology(CosmologyParameters(omega_m0=0.3, h=0.7))
+    reference = PowerSpectrum(nonseparable_power, identifier="nonlinear-reference", linear=False)
+    wrapped = PowerSpectrum.from_reference(
+        reference, growth_function=controlled_growth, growth_identifier="D=1/(1+z)"
+    )
+    assert wrapped(1.0, 1.0) == pytest.approx(reference(1.0) / 4.0)
+    assert wrapped.linear is False
+    with pytest.raises(ValueError, match="linear"):
+        cosmology.mass_variance(
+            power=wrapped, window=SharpKWindow(), evaluator=QuadratureVarianceEvaluator(0.1, 10.0)
+        )
+
+
 def test_power_provider_identity_tracks_declared_mutable_state():
     """Include mutable scientific parameters in reusable dependency identities.
 

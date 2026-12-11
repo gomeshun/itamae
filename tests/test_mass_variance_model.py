@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from itamae.compilation import AccuracyTarget, MassRedshiftDomain
+from itamae.eps import ExtendedPressSchechter
 from itamae.power import PowerSpectrum, SharpKWindow, SphericalTopHatWindow
 from itamae.variance import (
     CallableVarianceEvaluator,
@@ -402,6 +403,52 @@ def test_zero_plateau_compilation_refines_nonnegative_values_and_coherent_deriva
             rtol=1e-6,
             atol=1e-9,
         )
+
+
+@pytest.mark.parametrize("single_epoch", [False, True])
+def test_compiled_mass_plateau_retains_eps_ordering(single_epoch):
+    """Keep a flat low-power tail compatible with conditional EPS.
+
+    Parameters
+    ----------
+    single_epoch : bool
+        Use a z=0 table or a tensor table that also spans redshift.
+
+    Notes
+    -----
+    The coarse quartic-with-cutoff reference has ln(M) nodes 0, 1, 2,
+    and 3, with a genuinely zero high-mass plateau. A plain cubic of
+    sqrt(S) yields a positive dS/dln(M) at 4/3 after squaring while its
+    values still pass the deliberately loose empirical checks. Require
+    exact zero on the plateau, nonpositive mass slopes even off-grid in
+    both axes, and zero EPS abundance for two masses on the plateau.
+    This tests interpolation shape and the public EPS interface, not
+    physical calibration or an accuracy guarantee for coarse grids.
+    """
+    source = MassVariance(
+        evaluator=CallableVarianceEvaluator(
+            plateau_variance, plateau_dlnm, plateau_dz, "eps-zero-plateau"
+        )
+    )
+    domain = MassRedshiftDomain(
+        1, np.exp(3), 0, 0 if single_epoch else 3, 4, 1 if single_epoch else 4
+    )
+    compiled = source.compile(
+        domain=domain, accuracy=AccuracyTarget(atol=0.1, derivative_atol=1), max_refinements=0
+    )
+    mass = np.exp(np.linspace(0, 3, 151))[:, None]
+    redshift = 0.0 if single_epoch else np.linspace(0, 3, 61)
+    values = compiled(mass, redshift)
+    assert np.all(np.diff(values, axis=0) <= 1e-15)
+    assert np.all(compiled.derivative(mass, redshift, wrt="ln_mass") <= 0)
+    assert compiled(np.exp(4 / 3)) == 0
+    assert compiled.derivative(np.exp(4 / 3), wrt="ln_mass") == 0
+    eps = ExtendedPressSchechter(compiled, np.exp)
+    abundance = eps.progenitor_mass_function(
+        np.exp([0.25, 4 / 3]), 0.5, descendant_mass=np.exp(2.0)
+    )
+    assert np.isfinite(abundance[0]) and abundance[0] > 0
+    assert abundance[1] == 0
 
 
 def plateau_variance(mass, z):
