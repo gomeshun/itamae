@@ -91,8 +91,13 @@ partial derivatives, keeping the same public interface.
 interpolant in ln M and z. Strictly positive tables interpolate ln S. Tables
 containing zeros interpolate sqrt(S) and square the interpolant, preserving
 nonnegative variance. Values and derivatives come from the same transformed
-spline through the chain rule. Zero plateaus are approximated subject to the
-declared absolute accuracy budget. Grid nodes and two interior offsets
+spline through the chain rule. When all sampled redshift slices are
+nonincreasing in mass, limited cubic control differences preserve that
+ordering inside each cell and between redshifts. Equal-mass-variance
+intervals remain flat wherever all interpolated differences are zero.
+Nonmonotone input grids are not forced into this shape; EPS still checks its
+own ordering assumptions. Approximation to source values and derivatives
+remains subject to the declared finite numerical checks. Grid nodes and two interior offsets
 in every cell are compared with the source evaluator; values, dS/dln M and
 dS/dz have separately reported checks. A single-epoch table interpolates
 mass only, and explicitly delegates its redshift derivative to the source.

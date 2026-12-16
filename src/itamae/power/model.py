@@ -203,7 +203,9 @@ class PowerSpectrum:
         Returns
         -------
         PowerSpectrum
-            Spectrum with an explicit scale-independent growth assumption.
+            Spectrum with explicit scale-independent growth and the reference's
+            linearity flag when supplied. Separable growth does not render
+            a nonlinear reference linear.
 
         Raises
         ------
@@ -232,6 +234,7 @@ class PowerSpectrum:
             identifier=evaluator.identifier,
             cosmology_identifier=cosmology_identifier,
             component=component,
+            linear=getattr(power, "linear", True),
         )
 
     def with_power_ratio(self, power_ratio: Callable, *, identifier: str) -> PowerSpectrum:
