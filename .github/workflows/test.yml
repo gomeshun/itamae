@@ -59,6 +59,7 @@ jobs:
         - ''
         - astropy
         - colossus
+        - trees
         - full
     runs-on: ubuntu-latest
     steps:

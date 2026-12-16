@@ -4,8 +4,8 @@
 
 ITAMAE provides physical model objects and reusable numerical calculations for
 the [SASHIMI](https://github.com/gomeshun/sashimi-c) family. Its scientific
-workflow connects cosmology, density variance, accretion, subhalo evolution,
-and observable population statistics.
+workflow connects cosmology, density variance, merger trees, accretion, subhalo
+evolution, and observable population statistics.
 
 This is a development library. The `0.3.0a1` object API is the recommended
 entry point; physical definitions, numerical accuracy, and a coherent design
@@ -20,8 +20,12 @@ guide API changes. The distribution is **`sashimi-itamae`** and the import is
 | `PowerSpectrum` | Linear density spectrum `P(k, z)` in comoving canonical units |
 | `MassVariance` | `S(M, z) = sigma(M, z)**2` and derivatives of this same function |
 | `ExtendedPressSchechter` | Conditional progenitor statistics and an explicit model of infall |
+| `EPSMergerTreeGenerator` | Seeded binary EPS realizations with explicit mass resolution and unresolved budgets |
+| `AccretionTreeGenerator` | Minimal assembly realizations of a supplied accretion history, with explicit count sampling |
+| `MergerTree` / `MergerForest` | Resolved halo ancestry and separate host/subhalo membership |
+| `ConsistentTreesReader` / `UchuuHDF5Reader` | Shin-Uchuu ASCII and Uchuu HDF5 input with canonical units |
 | `HostMassHistory` | A fixed host's mass evolution |
-| `SubhaloAccretionHistory` | Incoming subhalo expected counts, separate from the host trajectory |
+| `SubhaloAccretionHistory` | Incoming expected counts or resolved event counts, with an associated host trajectory |
 | `SubhaloEvolutionModel` | Fixed physical prescriptions and solver, applied to different sources |
 | `SubhaloPopulation` | A snapshot number measure with mass functions and joint histograms |
 
@@ -40,7 +44,7 @@ From a checkout of the branch being reviewed:
 python -m pip install -e .
 ```
 
-Optional Colossus and Astropy capabilities are available with
+Optional Colossus, Astropy and HDF5 capabilities are available with
 `python -m pip install -e '.[full]'`. Development checks use the locked
 environment:
 
@@ -51,6 +55,8 @@ uv run ruff format --check .
 uv run mypy src/itamae --ignore-missing-imports
 uv run pytest
 uv run python scripts/model_workflow.py
+uv run python scripts/merger_tree_workflow.py
+uv run python scripts/tree_accretion_workflow.py
 ```
 
 ## Reuse one evolution model
@@ -145,6 +151,65 @@ A two-coordinate `PowerSpectrum` may have scale-dependent growth.
 `with_power_ratio` applies the power ratio once; an amplitude transfer function
 must be squared by its provider.
 
+## Merger trees
+
+The [merger-tree guide](docs/merger-trees.md) covers stochastic generation,
+Uchuu/Shin-Uchuu input, conversion to and from accretion histories, scientific
+conventions and native storage.
+
+```python
+from itamae import ConsistentTreesReader, EPSMergerTreeGenerator, UchuuHDF5Reader
+
+# eps is an ExtendedPressSchechter instance with a Markov first-crossing law.
+generator = EPSMergerTreeGenerator(
+    eps, mass_resolution=1e8, minimum_mass=1e5,
+)
+tree = generator.generate(1e12, redshifts=[0, 0.5, 1, 2, 4], rng=2026)
+tree.to_npz("my_tree.npz")
+
+# Read local catalogue files; iteration loads one forest/tree at a time.
+uchuu = UchuuHDF5Reader("mergertree_0.h5")  # requires .[trees] or .[full]
+forest = next(uchuu.iter_forests())
+shin = ConsistentTreesReader("00000148.tree")
+simulation_tree = next(shin.iter_trees())
+```
+
+The generator implements an explicitly uncalibrated binary EPS prescription.
+Its numerical settings, mass cutoff and initial RNG state accompany each
+realization. Readers retain original columns and metadata while converting
+mass to Msun and comoving source radii to physical Mpc. Original `mmp` flags
+and mass-based main-branch choices remain distinct. Resolved ancestry supports
+future hierarchical boost and prompt-cusp models, with those physical
+prescriptions supplied separately.
+
+For a forest containing the host and its satellite tracks:
+
+```python
+from itamae import AccretionTreeGenerator
+
+history = forest.subhalo_accretion_history(
+    root_id, definition="first_infall", selection="main_progenitor",
+    cosmology_identifier=cosmology.identifier,
+)
+# Keep measured net mass changes, including stripping/finder-boundary changes.
+assembly = AccretionTreeGenerator(
+    sampling="counts", mass_budget="record_exchange",
+).generate(history)
+recovered = assembly.subhalo_accretion_history(
+    definition="branch_merger", selection="main_progenitor",
+)
+```
+
+First-infall extraction follows direct host membership and retains one count
+per observed entry. Reverse generation builds the host main branch and one
+incoming leaf per realized event, preserving their masses and epochs. This
+minimal assembly prescription supplies the missing topology explicitly.
+Choose `sampling="poisson"` with an RNG for expected-count histories, or
+`sampling="counts"` for exact integral counts. The guide explains membership
+censoring, signed mass budgets, and the requirement for a later host epoch
+after each incoming event. A [controlled executable example](scripts/tree_accretion_workflow.py)
+also connects the extracted history to population evolution and histograms.
+
 ## Precomputation contracts
 
 - `compile` performs numerical preparation such as tabulation and interpolation.
@@ -171,6 +236,10 @@ and solver implementations. Existing numerical primitives, including the
 - [Object API and extension contracts](docs/model-api.md)
 - [Executable workflow](scripts/model_workflow.py)
 - [Numerical validation of this API](docs/model-api-validation.md)
+- [Merger trees and Uchuu/Shin-Uchuu formats](docs/merger-trees.md)
+- [Merger-tree validation](docs/merger-tree-validation.md)
+- [Merger-tree workflow](scripts/merger_tree_workflow.py)
+- [Tree/accretion/evolution workflow](scripts/tree_accretion_workflow.py)
 - [Cosmology/profile/orbit notebook](notebooks/usage_walkthrough.ipynb)
 - [Canonical units](docs/canonical-units.md)
 - [Sharp-k integration](docs/sharp-k-integration.md)
