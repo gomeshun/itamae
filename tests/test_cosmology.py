@@ -39,9 +39,9 @@ def test_colossus_backend_matches_order_of_magnitude():
     Failure criteria: any mismatch with the stated value, shape or identity requirements
     fails the test.
 
-    Scope: Only H and growth are compared, not critical/matter density. The current Colossus
-    wrapper multiplies its Msun*h^2/kpc^3 density by 1e9 without applying h^2; this test
-    cannot detect that canonical-unit mismatch.
+    Scope: Only H and growth are compared here. Canonical matter/critical-density
+    conversion, including the numerical h^2 factor, is checked independently in
+    test_cosmology_model.py.
 
     References
     ----------

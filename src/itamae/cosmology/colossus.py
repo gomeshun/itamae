@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
+import json
 
 import numpy as np
 from colossus.cosmology import cosmology as col_cosmology
@@ -78,7 +80,32 @@ class ColossusCosmology:
         selection. The wrapper preserves the implemented provider conversion; comparisons must
         also check factors of h, not only matching parameter labels.
         """
-        return f"colossus:{self.name}"
+        return (
+            f"colossus:{self.name}:canonical-density-v1:"
+            + sha256(json.dumps(self._params, sort_keys=True).encode()).hexdigest()
+        )
+
+    @property
+    def omega_m0(self) -> float:
+        """Expose the bound present matter fraction for parameter matching.
+
+        Returns
+        -------
+        float
+            Dimensionless Omega_m at redshift zero.
+        """
+        return float(self._params["Om0"])
+
+    @property
+    def h(self) -> float:
+        """Expose the reduced Hubble constant for canonical-unit conversion.
+
+        Returns
+        -------
+        float
+            H0 divided by 100 km/s/Mpc.
+        """
+        return float(self._params["H0"]) / 100.0
 
     @contextmanager
     def _active(self):
@@ -99,13 +126,12 @@ class ColossusCosmology:
             previous = col_cosmology.getCurrent()
         except Exception:
             previous = None
-        previous_name = previous.name if previous is not None else None
-        current = col_cosmology.setCosmology(self.name)
+        current = col_cosmology.setCosmology(self.name, self._params)
         try:
             yield current
         finally:
-            if previous_name is not None:
-                col_cosmology.setCosmology(previous_name)
+            if previous is not None:
+                col_cosmology.setCurrent(previous)
             else:
                 col_cosmology.current_cosmo = None
 
@@ -133,7 +159,7 @@ class ColossusCosmology:
             return np.asarray(cosmo.Hz(z))
 
     def rho_crit(self, z):
-        """Return the Colossus critical density with kpc converted to Mpc.
+        """Return physical critical density in canonical Msun/Mpc^3.
 
         Parameters
         ----------
@@ -144,22 +170,22 @@ class ColossusCosmology:
         Returns
         -------
         numpy.ndarray
-            Density in Msun*h^2/Mpc^3 under the implemented conversion, retaining redshift
-            shape.
+            Physical density in Msun/Mpc^3, retaining the redshift shape.
 
         Notes
         -----
-        Colossus supplies density in Msun*h^2/kpc^3. This implementation multiplies by 1e9 only
-        and therefore retains the h^2 convention. It does not yet satisfy the canonical backend
-        density contract in Msun/Mpc^3; multiplying these numerical values by the selected
-        cosmology h**2 is needed for that conversion. The H/growth comparison test does not
-        cover this density conversion.
+        Colossus supplies numerical densities in Msun*h^2/kpc^3. Multiplying
+        by 1e9*h^2 converts both the length unit and the reduced-Hubble factor.
+
+        References
+        ----------
+        .. [1] https://bdiemer.bitbucket.io/colossus/units.html
         """
         with self._active() as cosmo:
-            return np.asarray(cosmo.rho_c(z)) * 1.0e9
+            return np.asarray(cosmo.rho_c(z)) * 1.0e9 * cosmo.h**2
 
     def rho_m(self, z):
-        """Return the Colossus matter density with kpc converted to Mpc.
+        """Return physical matter density in canonical Msun/Mpc^3.
 
         Parameters
         ----------
@@ -170,19 +196,19 @@ class ColossusCosmology:
         Returns
         -------
         numpy.ndarray
-            Density in Msun*h^2/Mpc^3 under the implemented conversion, retaining redshift
-            shape.
+            Physical density in Msun/Mpc^3, retaining the redshift shape.
 
         Notes
         -----
-        Colossus supplies density in Msun*h^2/kpc^3. This implementation multiplies by 1e9 only
-        and therefore retains the h^2 convention. It does not yet satisfy the canonical backend
-        density contract in Msun/Mpc^3; multiplying these numerical values by the selected
-        cosmology h**2 is needed for that conversion. The H/growth comparison test does not
-        cover this density conversion.
+        Colossus supplies numerical densities in Msun*h^2/kpc^3. Multiplying
+        by 1e9*h^2 converts both the length unit and the reduced-Hubble factor.
+
+        References
+        ----------
+        .. [1] https://bdiemer.bitbucket.io/colossus/units.html
         """
         with self._active() as cosmo:
-            return np.asarray(cosmo.rho_m(z)) * 1.0e9
+            return np.asarray(cosmo.rho_m(z)) * 1.0e9 * cosmo.h**2
 
     def omega_m(self, z):
         """Return the matter density fraction.
